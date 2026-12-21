@@ -49,7 +49,7 @@ pub struct Args {
 enum Output {
     Json,
 }
-#[derive(clap::Subcommand, PartialEq)]
+#[derive(clap::Subcommand, Debug, PartialEq)]
 enum Action {
     /// Set up the environment or resume an interrupted installation.
     Init,
@@ -292,6 +292,7 @@ fn check_variables(
     fetch: impl FnOnce() -> Result<&'static str>,
 ) -> Result<Option<String>> {
     let start = Instant::now();
+    audit.record("variables", "started", start)?;
     let observed = fetch();
     let outcome = match &observed {
         Err(_) => "error",
@@ -311,7 +312,7 @@ fn check_variables(
 }
 
 pub fn run(args: &Args) -> Result<Value> {
-    let mut audit = audit::Audit::open(Path::new(&std::env::var("HOME")?))?;
+    let mut audit = audit::Audit::open(Path::new(&std::env::var("HOME")?), &args.action)?;
     audit.record("bootstrap", "started", Instant::now())?;
     let result = execute(args, &mut audit);
     audit.finish(&result)?;
@@ -319,26 +320,31 @@ pub fn run(args: &Args) -> Result<Value> {
 }
 
 fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
-    let c: Config = serde_yaml_ng::from_slice(&if let Some(repo) = &args.repo {
+    let c = audit.measure("configuration", || {
+        let c: Config = serde_yaml_ng::from_slice(&if let Some(repo) = &args.repo {
+            ensure!(
+                repository(repo) && safe_path(args.config.to_str().unwrap_or("")),
+                "unsafe repository or path"
+            );
+            git::read(repo, args.config.to_str().unwrap(), None)?
+        } else {
+            fs::read(&args.config)?
+        })?;
+        c.validate()?;
         ensure!(
-            repository(repo) && safe_path(args.config.to_str().unwrap_or("")),
-            "unsafe repository or path"
+            args.repo.as_ref().is_none_or(|r| *r == c.repository),
+            "repository mismatch"
         );
-        git::read(repo, args.config.to_str().unwrap(), None)?
-    } else {
-        fs::read(&args.config)?
+        ensure!(
+            args.context.as_ref().is_none_or(|ctx| *ctx == c.context),
+            "cluster context mismatch"
+        );
+        Ok(c)
     })?;
-    c.validate()?;
-    ensure!(
-        args.repo.as_ref().is_none_or(|r| *r == c.repository),
-        "repository mismatch"
-    );
-    ensure!(
-        args.context.as_ref().is_none_or(|ctx| *ctx == c.context),
-        "cluster context mismatch"
-    );
-    let revision = git::revision(&c)?;
-    let raw = git::read(&c.repository, &c.policy, Some(&revision))?;
+    let revision = audit.measure("revision", || git::revision(&c))?;
+    let raw = audit.measure("policy", || {
+        git::read(&c.repository, &c.policy, Some(&revision))
+    })?;
     let policy = Policy::parse(&raw)?;
     let name = policy
         .controller_app
@@ -386,15 +392,15 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         approval,
     )?;
     eprintln!("Checking the recovery key and repository revision…");
-    let file = args
-        .identity
-        .clone()
-        .or_else(|| std::env::var_os("SOPS_AGE_KEY_FILE").map(PathBuf::from))
-        .context("provide --identity or SOPS_AGE_KEY_FILE")?;
-    let recovery_key = {
+    let recovery_key = audit.measure("recovery_key", || {
+        let file = args
+            .identity
+            .clone()
+            .or_else(|| std::env::var_os("SOPS_AGE_KEY_FILE").map(PathBuf::from))
+            .context("provide --identity or SOPS_AGE_KEY_FILE")?;
         let keys = SecretString::from(fs::read_to_string(&file)?);
-        recovery_identity(keys.expose_secret(), &c.recovery_recipient)?
-    };
+        recovery_identity(keys.expose_secret(), &c.recovery_recipient)
+    })?;
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -405,22 +411,25 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         git::revision(&c)? == revision,
         "the reviewed branch changed, rerun setup"
     );
-    let mut recovery = if archive.try_exists()? {
-        Recovery::read(&archive, &recovery_key, &target)?
-    } else {
+    let mut recovery = audit.measure("recovery_archive", || {
+        let recovery = if archive.try_exists()? {
+            Recovery::read(&archive, &recovery_key, &target)?
+        } else {
+            ensure!(
+                args.action == Action::Init && app.app_id.is_none() && state["identity"] == false,
+                "supply the existing recovery archive"
+            );
+            let mut generated = Recovery::new(target)?;
+            generated.cluster_uid = uid.into();
+            generated.save(&archive, &c.recovery_recipient)?;
+            generated
+        };
         ensure!(
-            args.action == Action::Init && app.app_id.is_none() && state["identity"] == false,
-            "supply the existing recovery archive"
+            args.action == Action::Restore || recovery.cluster_uid == uid,
+            "cluster changed, review the target and use restore"
         );
-        let mut generated = Recovery::new(target)?;
-        generated.cluster_uid = uid.into();
-        generated.save(&archive, &c.recovery_recipient)?;
-        generated
-    };
-    ensure!(
-        args.action == Action::Restore || recovery.cluster_uid == uid,
-        "cluster changed, review the target and use restore"
-    );
+        Ok(recovery)
+    })?;
     let key = recovery.key()?;
     if args.action != Action::Backup {
         if c.flux.is_some() {
@@ -501,17 +510,18 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     let sealed = STANDARD.decode(&recovery.bundles[name])?;
     if let Some((url, access)) = app.variables_step(name) {
         eprintln!("Checking the GitHub App's Variables permission…");
-        let mut check = || {
+        let check = |audit: &mut audit::Audit| {
             check_variables(audit, name, access, || {
                 apps::variables_access(app, name, &sealed, &recovery.identity)
             })
         };
-        if check()?.is_some() {
+        if check(audit)?.is_some() {
             eprintln!("Set Repository permissions → Variables to {access} and save at {url}");
             if args.non_interactive {
                 return Ok(json!({"pending":"variables","url":url,"access":access}));
             }
-            wizard::variables(&url, access, check)?;
+            audit.record("variables", "waiting", Instant::now())?;
+            wizard::variables(&url, access, || check(audit))?;
         }
     }
     if args.action == Action::Restore {
@@ -541,7 +551,9 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     }
     let mut current = registration?;
     if status["registered"] == true {
-        current = client.call(name, json!({"action":"refresh"}))?;
+        current = audit.measure("registry_refresh", || {
+            client.call(name, json!({"action":"refresh"}))
+        })?;
     }
     let missing = |v: &Value| {
         app.installations
@@ -551,7 +563,9 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             .collect::<Vec<_>>()
     };
     if !missing(&current).is_empty() {
-        current = client.call(name, json!({"action":"refresh"}))?;
+        current = audit.measure("registry_refresh", || {
+            client.call(name, json!({"action":"refresh"}))
+        })?;
     }
     if !missing(&current).is_empty() {
         let link = app.install_url(name);
@@ -560,8 +574,10 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
                 json!({"pending":"installation","organisations":missing(&current),"url":link}),
             );
         }
+        audit.record("installations", "waiting", Instant::now())?;
         wizard::install(&missing(&current), &link, || {
             let start = Instant::now();
+            audit.record("installations", "started", start)?;
             let refreshed = client.call(name, json!({"action":"refresh"}));
             let status = match &refreshed {
                 Err(_) => "error",
@@ -596,7 +612,9 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             .any(|i| i.installation_id.is_none())
     {
         eprintln!("Preparing the installation IDs for review…");
-        let url = git::propose(&c, &revision, &raw, name, &report)?;
+        let url = audit.measure("propose_change", || {
+            git::propose(&c, &revision, &raw, name, &report)
+        })?;
         eprintln!("Review the configuration change at {url}");
         if args.non_interactive || !git::wait(&c, name, &report)? {
             return Ok(json!({"pending":"merge","url":url}));

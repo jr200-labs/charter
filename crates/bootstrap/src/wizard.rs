@@ -192,7 +192,7 @@ fn permission_retries_stay_on_one_page() {
     let url = format!("{origin}/check");
     let worker = std::thread::spawn(move || {
         let dir = tempfile::tempdir().unwrap();
-        let mut audit = audit::Audit::open(dir.path()).unwrap();
+        let mut audit = audit::Audit::open(dir.path(), &Action::Init).unwrap();
         let mut observed = ["No access", "Read-only", "Read and write"].into_iter();
         serve(
             &server,

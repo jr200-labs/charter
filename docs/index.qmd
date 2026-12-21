@@ -147,8 +147,19 @@ GitHub and constrain token grants to the approved list.
 
 ## Check a setup run
 
-Setup prints the location of its local audit folder, `~/.charter/audit/<trace-id>/`.
-Each run has two files.
+When Charter starts, it prints the path to `~/.charter/audit/<trace-id>/setup.log`.
+Open that file in a second terminal with `tail -f` followed by the printed path.
+If setup stops responding, look for a step that started without finishing.
+The first time on each line is elapsed time since launch. The time in brackets
+is the duration of that step.
+
+To watch the most recently updated run on macOS or Linux, run
+
+```sh
+tail -f "$(ls -t "$HOME"/.charter/audit/*/setup.log | head -n 1)"
+```
+
+Each folder also contains two files for automated checks.
 
 - `events.jsonl` records the time, outcome and duration of each check. The trace
   ID groups the run. Each step has its own span ID and points to the setup span.
