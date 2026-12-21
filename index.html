@@ -229,7 +229,10 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </section>
 <section id="check-a-setup-run" class="level2">
 <h2 class="anchored" data-anchor-id="check-a-setup-run">Check a setup run</h2>
-<p>Setup prints the location of its local audit folder, <code>~/.charter/audit/&lt;trace-id&gt;/</code>. Each run has two files.</p>
+<p>When Charter starts, it prints the path to <code>~/.charter/audit/&lt;trace-id&gt;/setup.log</code>. Open that file in a second terminal with <code>tail -f</code> followed by the printed path. If setup stops responding, look for a step that started without finishing. The first time on each line is elapsed time since launch. The time in brackets is the duration of that step.</p>
+<p>To watch the most recently updated run on macOS or Linux, run</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb3"><pre class="sourceCode sh code-with-copy"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="fu">tail</span> <span class="at">-f</span> <span class="st">"</span><span class="va">$(</span><span class="fu">ls</span> <span class="at">-t</span> <span class="st">"</span><span class="va">$HOME</span><span class="st">"</span>/.charter/audit/<span class="pp">*</span>/setup.log <span class="kw">|</span> <span class="fu">head</span> <span class="at">-n</span> 1<span class="va">)</span><span class="st">"</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<p>Each folder also contains two files for automated checks.</p>
 <ul>
 <li><code>events.jsonl</code> records the time, outcome and duration of each check. The trace ID groups the run. Each step has its own span ID and points to the setup span. A start without a final outcome can indicate an interrupted run.</li>
 <li><code>metrics.prom</code> contains Prometheus counters for attempts and elapsed seconds by step and outcome. Each file covers one run. For example, two <code>variables</code> checks with outcome <code>missing</code> mean GitHub reported no access twice.</li>
