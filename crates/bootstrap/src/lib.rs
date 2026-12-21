@@ -2,7 +2,10 @@
 mod cluster;
 mod git;
 mod wizard;
-use age::{secrecy::ExposeSecret, x25519::Identity};
+use age::{
+    secrecy::{ExposeSecret, SecretString},
+    x25519::Identity,
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use charter_core::{Policy, apps::slug, hash};
@@ -235,7 +238,9 @@ impl Recovery {
         })
     }
     fn key(&self) -> Result<Identity> {
-        identity(&self.identity)
+        self.identity
+            .parse()
+            .map_err(|_| anyhow::anyhow!("invalid registry identity in archive"))
     }
     fn save(&self, path: &Path, recipient: &str) -> Result<()> {
         let encrypted = age::encrypt(&apps::recipient(recipient)?, &serde_json::to_vec(self)?)?;
@@ -255,20 +260,25 @@ impl Recovery {
         Ok(v)
     }
 }
-fn identity(text: &str) -> Result<Identity> {
+fn recovery_identity(text: &str, recipient: &str) -> Result<Identity> {
+    let mut found = false;
+    for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
+        if !line.starts_with("AGE-SECRET-KEY-") {
+            continue;
+        }
+        let key = line
+            .parse::<Identity>()
+            .map_err(|_| anyhow::anyhow!("invalid age identity in key file"))?;
+        if key.to_public().to_string() == recipient.trim() {
+            return Ok(key);
+        }
+        found = true;
+    }
     ensure!(
-        text.lines()
-            .filter(|s| s.starts_with("AGE-SECRET-KEY-"))
-            .count()
-            == 1,
-        "supply one age identity"
+        found,
+        "no age X25519 identities found. Set SOPS_AGE_KEY_FILE to an age private key file"
     );
-    text.lines()
-        .find(|s| s.starts_with("AGE-SECRET-KEY-"))
-        .context("missing recovery identity")?
-        .trim()
-        .parse()
-        .map_err(|_| anyhow::anyhow!("invalid recovery identity"))
+    bail!("no age identity matches the configured recovery_recipient. Check SOPS_AGE_KEY_FILE")
 }
 fn pending(reason: &str) -> Value {
     json!({"pending":reason,"resume":"Run the same command again after completing the pending action."})
@@ -338,11 +348,10 @@ pub fn run(args: &Args) -> Result<Value> {
         .clone()
         .or_else(|| std::env::var_os("SOPS_AGE_KEY_FILE").map(PathBuf::from))
         .context("provide --identity or SOPS_AGE_KEY_FILE")?;
-    let recovery_key = identity(&fs::read_to_string(&file)?)?;
-    ensure!(
-        recovery_key.to_public().to_string() == c.recovery_recipient,
-        "recovery recipient mismatch"
-    );
+    let recovery_key = {
+        let keys = SecretString::from(fs::read_to_string(&file)?);
+        recovery_identity(keys.expose_secret(), &c.recovery_recipient)?
+    };
     let lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -371,7 +380,7 @@ pub fn run(args: &Args) -> Result<Value> {
     );
     let key = recovery.key()?;
     if args.action != Action::Backup {
-        cluster.foundation(&file, &revision)?;
+        cluster.foundation(&recovery_key, &revision)?;
         cluster.identity(&recovery.identity)?;
     }
     let client = cluster.connect()?;
@@ -511,6 +520,29 @@ pub fn run(args: &Args) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn select_only_the_configured_recovery_identity() {
+        let other = Identity::generate();
+        let key = Identity::generate();
+        let recipient = key.to_public().to_string();
+        let keys = format!(
+            "\u{feff}# keys\r\n{}\r\n  {}  \r\n",
+            other.to_string().expose_secret(),
+            key.to_string().expose_secret()
+        );
+        for expected in [other.to_public().to_string(), recipient.clone()] {
+            assert_eq!(
+                recovery_identity(&keys, &expected)
+                    .unwrap()
+                    .to_public()
+                    .to_string(),
+                expected
+            );
+        }
+        assert!(recovery_identity(&keys, &Identity::generate().to_public().to_string()).is_err());
+        assert!(recovery_identity(&recipient, &recipient).is_err());
+        assert!(recovery_identity("AGE-SECRET-KEY-invalid", &recipient).is_err());
+    }
     #[test]
     fn archive_is_encrypted_and_target_bound() {
         let dir = tempfile::tempdir().unwrap();
