@@ -343,6 +343,7 @@ pub fn run(args: &Args) -> Result<Value> {
     } else {
         wizard::confirm(&plan)?
     }
+    eprintln!("Checking the recovery key and repository revision…");
     let file = args
         .identity
         .clone()
@@ -380,9 +381,14 @@ pub fn run(args: &Args) -> Result<Value> {
     );
     let key = recovery.key()?;
     if args.action != Action::Backup {
+        if c.flux.is_some() {
+            eprintln!("Checking Flux and the repository source…");
+        }
         cluster.foundation(&recovery_key, &revision)?;
+        eprintln!("Checking the registry identity and service…");
         cluster.identity(&recovery.identity)?;
     }
+    eprintln!("Connecting to the credential registry…");
     let client = cluster.connect()?;
     if args.action == Action::Backup {
         for slug in std::iter::once(name).chain(c.managed_apps.iter().map(String::as_str)) {
@@ -409,6 +415,7 @@ pub fn run(args: &Args) -> Result<Value> {
             json!({"archive":archive,"applications":recovery.bundles.keys().collect::<Vec<_>>()}),
         );
     }
+    eprintln!("Checking for an existing GitHub App registration…");
     let status = client.call(name, json!({"action":"status"}))?;
     ensure!(status["revoked"] != true, "registration revoked");
     if !recovery.bundles.contains_key(name) {
@@ -428,6 +435,7 @@ pub fn run(args: &Args) -> Result<Value> {
                     "GitHub registration requires an interactive session",
                 ));
             }
+            eprintln!("Opening the GitHub App registration form…");
             charter_server::bootstrap::start(
                 &policy,
                 name,
@@ -443,6 +451,16 @@ pub fn run(args: &Args) -> Result<Value> {
         recovery.save(&archive, &c.recovery_recipient)?;
     }
     let sealed = STANDARD.decode(&recovery.bundles[name])?;
+    if let Some((url, access)) = app.variables_step(name) {
+        eprintln!("Checking the GitHub App's Variables permission…");
+        while !apps::variables_ready(app, name, &sealed, &recovery.identity)? {
+            eprintln!("Set Repository permissions → Variables to {access} and save at {url}");
+            if args.non_interactive {
+                return Ok(json!({"pending":"variables","url":url,"access":access}));
+            }
+            wizard::variables(&url, access)?;
+        }
+    }
     if args.action == Action::Restore {
         for (other, bundle) in &recovery.bundles {
             if other != name && c.managed_apps.contains(other) {
@@ -451,12 +469,14 @@ pub fn run(args: &Args) -> Result<Value> {
         }
     }
     // A newly created volume projection can take a short while to appear.
+    eprintln!("Verifying the app with the registry…");
     let mut registration = client.call(name, apps::register(&sealed));
     if state["identity"] == false {
         for _ in 0..24 {
             if registration.is_ok() {
                 break;
             }
+            eprintln!("Registry not ready. Retrying in five seconds…");
             std::thread::sleep(std::time::Duration::from_secs(5));
             registration = client.call(name, apps::register(&sealed));
         }
@@ -485,6 +505,7 @@ pub fn run(args: &Args) -> Result<Value> {
         wizard::install(&missing(&current), &link)?;
         current = client.call(name, json!({"action":"refresh"}))?;
     }
+    eprintln!("Verifying installations with GitHub…");
     let report = apps::verify_installations(app, name, &sealed, &recovery.identity)?;
     ensure!(
         report["app_id"] == current["app_id"],
@@ -495,6 +516,7 @@ pub fn run(args: &Args) -> Result<Value> {
     } else {
         String::new()
     };
+    eprintln!("Checking service credentials…");
     cluster.credentials(&recovery, &webhook)?;
     if app.app_id.is_none()
         || app
@@ -502,6 +524,7 @@ pub fn run(args: &Args) -> Result<Value> {
             .values()
             .any(|i| i.installation_id.is_none())
     {
+        eprintln!("Preparing the installation IDs for review…");
         let url = git::propose(&c, &revision, &raw, name, &report)?;
         eprintln!("Review the configuration change at {url}");
         if args.non_interactive || !git::wait(&c, name, &report)? {
@@ -509,6 +532,7 @@ pub fn run(args: &Args) -> Result<Value> {
         }
     }
     drop(client);
+    eprintln!("Waiting for services and scans…");
     cluster.ready(&policy)?;
     if args.action == Action::Restore {
         recovery.cluster_uid = uid.into();
