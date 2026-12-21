@@ -1,0 +1,15 @@
+# Changelog
+
+## 0.1.0 (2026-12-21)
+
+
+### Features
+
+* manage GitHub repository policies with Charter ([d67cbfa](https://github.com/jr200-labs/charter/commit/d67cbfa0ae0b9f30123f6766746f428cc6bb61a0))
+* manage GitHub repository policies with Charter ([018f792](https://github.com/jr200-labs/charter/commit/018f7921cea1b45a9245d44eae3a8076c596c4d8))
+
+
+### Bug Fixes
+
+* preserve Charter release settings during shared sync ([f6eeed4](https://github.com/jr200-labs/charter/commit/f6eeed404d0f9a1d293b2ab9f4b778d4f59d862f))
+* preserve Charter release settings during shared sync ([768af7c](https://github.com/jr200-labs/charter/commit/768af7c50191c272d05fc47b204d633a175ad17c))
