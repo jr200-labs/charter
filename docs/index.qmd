@@ -58,7 +58,9 @@ second page if you need to create a GitHub App. If your policy requests
 repository variables, Charter leaves that permission out of the creation form.
 Before installing, follow the link to **Permissions & events**, set
 **Repository permissions → Variables** to the level shown and save.
-Return to setup and select **Check permission**. If interrupted, rerun setup
+Return to setup and select **Check permission**. If GitHub reports a different
+level, the same tab shows the current setting. Check that you edited the named
+app and saved the change. The check cannot grant access. If interrupted, rerun setup
 with the same recovery archive to reuse the saved registration.
 
 The registry must support the encrypted registration API. Configure the installer
@@ -142,3 +144,19 @@ Use `POST /v1/register` with a registration credential and a JSON body containin
 body to `POST /v1/connect`. Charter retries any pending encrypted delivery,
 checks installation IDs and schedules scans. Check selected repositories on
 GitHub and constrain token grants to the approved list.
+
+## Check a setup run
+
+Setup prints the location of its local audit folder, `~/.charter/audit/<trace-id>/`.
+Each run has two files.
+
+- `events.jsonl` records the time, outcome and duration of each check. The trace
+  ID groups the run. Each step has its own span ID and points to the setup span.
+  A start without a final outcome can indicate an interrupted run.
+- `metrics.prom` contains Prometheus counters for attempts and elapsed seconds
+  by step and outcome. Each file covers one run. For example, two
+  `variables` checks with outcome `missing` mean GitHub reported no access twice.
+
+These files stay on the computer running setup. They omit keys, browser links
+and raw error messages. Keep them according to your audit retention policy.
+They are local diagnostic records and can be changed by the account running setup.

@@ -239,11 +239,22 @@ fn live_app(
     Ok((c, token, live))
 }
 
-pub fn variables_ready(a: &Application, name: &str, bundle: &[u8], identity: &str) -> Result<bool> {
+pub fn variables_access(
+    a: &Application,
+    name: &str,
+    bundle: &[u8],
+    identity: &str,
+) -> Result<&'static str> {
     let (_, _, live) = live_app(a, name, bundle, identity)?;
-    Ok(a.permissions
-        .get("variables")
-        .is_some_and(|access| live["permissions"]["variables"].as_str() == Some(access.as_str())))
+    let permissions = live["permissions"]
+        .as_object()
+        .context("GitHub omitted app permissions")?;
+    Ok(match permissions.get("variables").map(Value::as_str) {
+        None | Some(Some("none")) => "No access",
+        Some(Some("read")) => "Read-only",
+        Some(Some("write")) => "Read and write",
+        _ => anyhow::bail!("unexpected Variables access level from GitHub"),
+    })
 }
 
 pub fn verify_installations(

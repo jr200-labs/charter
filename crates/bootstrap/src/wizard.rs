@@ -14,21 +14,31 @@ pub fn confirm(plan: &Value) -> Result<()> {
             escape(&serde_json::to_string_pretty(plan)?)
         ),
         "Approve setup",
+        || Ok(None),
     )
 }
-pub fn variables(url: &str, access: &str) -> Result<()> {
+pub fn variables(
+    url: &str,
+    access: &str,
+    check: impl FnMut() -> Result<Option<String>>,
+) -> Result<()> {
     page(
         "Enable repository variables",
         &format!(
-            r#"<p>GitHub requires a separate step for this permission. Before installing the app, open <a target="_blank" rel="noreferrer" href="{}">Permissions &amp; events</a>. Under Repository permissions, set Variables to <strong>{}</strong> and save. Return here to check the change.</p>"#,
+            r#"<p>This button only checks access. Before installing the app, open <a target="_blank" rel="noreferrer" href="{}">Permissions &amp; events</a>. Under Repository permissions, set Variables to <strong>{}</strong> and save. Return here to check the change.</p>"#,
             escape(url),
             escape(access)
         ),
         "Check permission",
+        check,
     )
 }
 
-pub fn install(orgs: &[String], link: &str) -> Result<()> {
+pub fn install(
+    orgs: &[String],
+    link: &str,
+    check: impl FnMut() -> Result<Option<String>>,
+) -> Result<()> {
     page(
         "Approve installation",
         &format!(
@@ -42,9 +52,15 @@ pub fn install(orgs: &[String], link: &str) -> Result<()> {
                 .collect::<String>()
         ),
         "Check installations",
+        check,
     )
 }
-fn page(title: &str, body: &str, button: &str) -> Result<()> {
+fn page(
+    title: &str,
+    body: &str,
+    button: &str,
+    check: impl FnMut() -> Result<Option<String>>,
+) -> Result<()> {
     let server = Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
     let host = server.server_addr().to_string();
     let path = format!("/{}", apps::nonce()?);
@@ -62,11 +78,17 @@ fn page(title: &str, body: &str, button: &str) -> Result<()> {
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .spawn();
-    serve(&server, &path, &html)
+    serve(&server, &path, &html, check)
 }
 
-fn serve(server: &Server, path: &str, html: &str) -> Result<()> {
+fn serve(
+    server: &Server,
+    path: &str,
+    html: &str,
+    mut check: impl FnMut() -> Result<Option<String>>,
+) -> Result<()> {
     let host = server.server_addr().to_string();
+    let mut feedback = String::new();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(600);
     while std::time::Instant::now() < until {
         let Some(r) = server.recv_timeout(std::time::Duration::from_secs(1))? else {
@@ -79,28 +101,50 @@ fn serve(server: &Server, path: &str, html: &str) -> Result<()> {
         };
         if r.url() == path && matches("Host", &host) {
             if r.method().as_str() == "POST" && matches("Origin", &format!("http://{host}")) {
-                r.respond(Response::from_string(
-                    "Confirmed. Follow progress in your terminal.",
-                ))?;
-                return Ok(());
-            }
-            if r.method().as_str() == "GET" {
-                let mut res = Response::from_string(html);
-                for (k, v) in [
-                    ("Content-Type", "text/html; charset=utf-8"),
-                    // Chromium sends Origin: null on form POSTs with no-referrer.
-                    ("Referrer-Policy", "same-origin"),
-                    ("Cache-Control", "no-store"),
-                    (
-                        "Content-Security-Policy",
-                        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'",
-                    ),
-                ] {
-                    res.add_header(Header::from_bytes(k, v).unwrap());
+                match check() {
+                    Ok(None) => {
+                        r.respond(Response::from_string(
+                            "Confirmed. Follow progress in your terminal.",
+                        ))?;
+                        return Ok(());
+                    }
+                    Ok(Some(message)) => {
+                        feedback =
+                            format!("<p role=alert><strong>{}</strong></p>", escape(&message))
+                    }
+                    Err(error) => {
+                        let _ = r.respond(
+                            Response::from_string(
+                                "Check failed. See the terminal for details and rerun setup.",
+                            )
+                            .with_status_code(502),
+                        );
+                        return Err(error);
+                    }
                 }
-                r.respond(res)?;
+            } else if r.method().as_str() != "GET" {
+                r.respond(Response::empty(403))?;
                 continue;
             }
+            let mut res = Response::from_string(html.replacen(
+                "<form method=post>",
+                &format!("{feedback}<form method=post>"),
+                1,
+            ));
+            for (k, v) in [
+                ("Content-Type", "text/html; charset=utf-8"),
+                // Chromium sends Origin: null on form POSTs with no-referrer.
+                ("Referrer-Policy", "same-origin"),
+                ("Cache-Control", "no-store"),
+                (
+                    "Content-Security-Policy",
+                    "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'",
+                ),
+            ] {
+                res.add_header(Header::from_bytes(k, v).unwrap());
+            }
+            r.respond(res)?;
+            continue;
         }
         r.respond(Response::empty(403))?;
     }
@@ -112,7 +156,8 @@ fn local_form_preserves_its_origin_and_rejects_other_origins() {
     let server = Server::http("127.0.0.1:0").unwrap();
     let origin = format!("http://{}", server.server_addr());
     let url = format!("{origin}/approve");
-    let worker = std::thread::spawn(move || serve(&server, "/approve", "<form method=post>"));
+    let worker =
+        std::thread::spawn(move || serve(&server, "/approve", "<form method=post>", || Ok(None)));
     let client = reqwest::blocking::Client::builder()
         .no_proxy()
         .timeout(std::time::Duration::from_secs(5))
@@ -138,4 +183,47 @@ fn local_form_preserves_its_origin_and_rejects_other_origins() {
     );
     worker.join().unwrap().unwrap();
     assert_eq!(response.headers()["Referrer-Policy"], "same-origin");
+}
+
+#[test]
+fn permission_retries_stay_on_one_page() {
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.server_addr());
+    let url = format!("{origin}/check");
+    let worker = std::thread::spawn(move || {
+        let dir = tempfile::tempdir().unwrap();
+        let mut audit = audit::Audit::open(dir.path()).unwrap();
+        let mut observed = ["No access", "Read-only", "Read and write"].into_iter();
+        serve(
+            &server,
+            "/check",
+            "<form method=post>Check permission</form>",
+            || {
+                check_variables(&mut audit, "example-app", "Read and write", || {
+                    Ok(observed.next().unwrap())
+                })
+            },
+        )
+    });
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let click = || {
+        client
+            .post(&url)
+            .header("Origin", &origin)
+            .send()
+            .unwrap()
+            .text()
+            .unwrap()
+    };
+    for expected in ["No access", "Read-only"] {
+        let body = click();
+        assert!(body.contains("Check permission") && body.contains(expected));
+        assert!(!body.contains("Confirmed"));
+    }
+    assert!(click().contains("Confirmed"));
+    worker.join().unwrap().unwrap();
 }
