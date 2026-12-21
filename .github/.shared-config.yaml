@@ -1,0 +1,10 @@
+ref: shared-v0.1.158
+rust-bazel: false
+workflows:
+  - hygiene
+  - rust
+  - docker-ci
+  - release
+  - docker
+  - helm-oci
+  - quarto-docs

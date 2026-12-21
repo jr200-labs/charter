@@ -1,0 +1,7 @@
+image: ghcr.io/jr200-labs/charter:v0.1.0
+policyConfigMap: charter-policy
+credentialsSecret: charter-credentials
+broker: ""
+writes: false
+storage: 2Gi
+policyRevision: ""

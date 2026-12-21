@@ -1,0 +1,236 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "charter/v1"
+    },
+    "defaults": {
+      "$ref": "#/$defs/layer"
+    },
+    "organisations": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "enum": [
+              "organisation",
+              "repository",
+              "auto"
+            ]
+          },
+          "installation_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "settings": {
+            "$ref": "#/$defs/layer"
+          },
+          "profiles": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "automate": {
+            "type": "boolean"
+          },
+          "protected": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "publishers": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "repository_id": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "app_id": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "tag": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "prefix": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "variable": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": [
+                "repository_id",
+                "app_id",
+                "tag",
+                "prefix",
+                "variable"
+              ]
+            }
+          },
+          "exclude_forks": {
+            "type": "boolean"
+          },
+          "allowed_author_emails": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          }
+        }
+      },
+      "minProperties": 1
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/layer"
+      }
+    },
+    "exceptions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "owner": {
+            "type": "string",
+            "minLength": 1
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "repository_id": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "settings": {
+            "$ref": "#/$defs/layer"
+          }
+        },
+        "required": [
+          "owner",
+          "reason",
+          "until",
+          "repository_id",
+          "settings"
+        ]
+      }
+    },
+    "rulesets": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "target": {
+            "enum": [
+              "branch",
+              "tag"
+            ]
+          },
+          "enforcement": {
+            "const": "active"
+          },
+          "rules": {
+            "type": "array",
+            "minItems": 1
+          },
+          "conditions": {
+            "type": "object",
+            "required": [
+              "ref_name"
+            ]
+          },
+          "bypass_actors": {
+            "const": []
+          }
+        },
+        "required": [
+          "name",
+          "target",
+          "enforcement",
+          "rules",
+          "conditions",
+          "bypass_actors"
+        ]
+      }
+    }
+  },
+  "required": [
+    "apiVersion",
+    "defaults",
+    "organisations"
+  ],
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "layer": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "repositories": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allow_squash_merge": {
+              "type": "boolean"
+            },
+            "allow_merge_commit": {
+              "type": "boolean"
+            },
+            "allow_rebase_merge": {
+              "type": "boolean"
+            },
+            "delete_branch_on_merge": {
+              "type": "boolean"
+            },
+            "allow_update_branch": {
+              "type": "boolean"
+            },
+            "allow_auto_merge": {
+              "type": "boolean"
+            },
+            "has_wiki": {
+              "type": "boolean"
+            },
+            "has_issues": {
+              "type": "boolean"
+            }
+          }
+        },
+        "rulesets": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,84 @@
+use anyhow::Result;
+use charter_core::Policy;
+use charter_github::Api;
+use charter_runtime::{apply, scan};
+use serde_json::{Value, json};
+use std::cell::{Cell, RefCell};
+struct Fake {
+    repo: RefCell<Value>,
+    writes: Cell<u32>,
+}
+impl Api for Fake {
+    fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+        match (method, path) {
+            ("GET", "/orgs/demo") => Ok(json!({"id":42})),
+            ("GET", p) if p.starts_with("/orgs/demo/repos?") => {
+                Ok(json!([self.repo.borrow().clone()]))
+            }
+            ("GET", "/repos/demo/test") => Ok(self.repo.borrow().clone()),
+            ("PATCH", "/repos/demo/test") => {
+                self.writes.set(self.writes.get() + 1);
+                assert_eq!(body, Some(&json!({"delete_branch_on_merge":true})));
+                self.repo.borrow_mut()["delete_branch_on_merge"] = json!(true);
+                Ok(json!({}))
+            }
+            _ => anyhow::bail!("unexpected {method} {path}"),
+        }
+    }
+}
+#[test]
+fn stale_then_converge() {
+    let p=Policy::parse(br#"{"apiVersion":"charter/v1","defaults":{"repositories":{"delete_branch_on_merge":true}},"organisations":{"demo":{"scope":"repository","automate":true}}}"#).unwrap();
+    let api = Fake {
+        repo: RefCell::new(
+            json!({"id":1,"owner":{"login":"demo"},"name":"test","archived":false,"delete_branch_on_merge":false}),
+        ),
+        writes: Cell::new(0),
+    };
+    let plan = scan(&api, &p, "demo", None).unwrap();
+    let id = plan["id"].as_str().unwrap();
+    api.repo.borrow_mut()["id"] = json!(2);
+    assert!(apply(&api, &p, "demo", None, id, false).is_err());
+    assert_eq!(api.writes.get(), 0);
+    api.repo.borrow_mut()["id"] = json!(1);
+    let after = apply(&api, &p, "demo", None, id, true).unwrap();
+    assert_eq!(after["changes"], json!([]));
+    assert_eq!(api.writes.get(), 1);
+    assert!(apply(&api, &p, "demo", None, id, false).is_err());
+    assert_eq!(api.writes.get(), 1);
+}
+
+#[test]
+fn release_protections_and_pending_checks() {
+    struct Release;
+    impl Api for Release {
+        fn request(&self, method: &str, path: &str, _: Option<&Value>) -> Result<Value> {
+            assert_eq!(method, "GET");
+            let repo = json!({"name":"tools","id":9,"archived":false,"owner":{"login":"demo"},"private":false,"default_branch":"main","size":0});
+            match path.split('?').next().unwrap() {
+                "/orgs/demo" => Ok(json!({"id":7})),
+                "/orgs/demo/repos" => Ok(json!([repo])),
+                "/repos/demo/tools" => Ok(repo),
+                "/repos/demo/tools/rulesets" => Ok(json!([])),
+                "/repos/demo/tools/immutable-releases"
+                | "/repos/demo/tools/actions/variables/BOT_ID" => Ok(Value::Null),
+                _ => anyhow::bail!("unexpected path {path}"),
+            }
+        }
+    }
+    let p=Policy::parse(br#"{"apiVersion":"charter/v1","defaults":{"rulesets":["trunk"]},"organisations":{"demo":{"allowed_author_emails":["dev+bot@example.org"],"scope":"repository","publishers":{"tools":{"repository_id":9,"app_id":123,"tag":"refs/tags/v*","prefix":"release","variable":"BOT_ID"}}}},"rulesets":{"trunk":{"name":"trunk","target":"branch","enforcement":"active","conditions":{"ref_name":{"include":["~DEFAULT_BRANCH"],"exclude":[]}},"bypass_actors":[],"rules":[{"type":"deletion"},{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"build"}]}}]}}}"#).unwrap();
+    let plan = scan(&Release, &p, "demo", None).unwrap();
+    assert_eq!(plan["inventory"][0]["pending"], json!(["build"]));
+    let changes = plan["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 6);
+    assert!(changes.iter().all(|c| c["automatic"] == false));
+    assert_eq!(changes[0]["payload"]["bypass_actors"][0]["actor_id"], 123);
+    assert_eq!(changes[1]["payload"]["bypass_actors"], json!([]));
+    assert_eq!(changes[3]["payload"]["value"], "123");
+    assert_eq!(changes[5]["payload"]["rules"], json!([{"type":"deletion"}]));
+    assert!(
+        !charter_runtime::public(&plan)
+            .to_string()
+            .contains("example.org")
+    );
+}
