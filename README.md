@@ -22,7 +22,7 @@ An audit leaves your settings untouched. [Read the guide](docs/index.qmd) to rev
 
 ## Set up GitHub Apps
 
-Charter can fill in the GitHub form for you, check which repositories each App can use and save its keys in an encrypted file. You approve the App and its access on GitHub. See the [example](examples/apps.yaml) and [setup guide](docs/index.qmd#register-a-github-app).
+Run `charter bootstrap plan --repo example/operations` to see which cluster, organisations and permissions Charter will use. Run `init` in place of `plan` to start. You approve access on GitHub. Charter saves an encrypted recovery file and checks that each organisation can be reached. See the [setup guide](docs/index.qmd#register-a-github-app).
 
 ## Contributing
 

@@ -16,24 +16,8 @@ struct Args {
 #[derive(Subcommand)]
 enum Cmd {
     Validate,
-    /// Register an application. The controller is selected when no name is given.
-    Bootstrap {
-        app: Option<String>,
-        #[arg(long)]
-        recipient: String,
-        #[arg(long)]
-        output: std::path::PathBuf,
-    },
-    /// Verify installations. An optional local provider receives secrets via stdin.
-    Provision {
-        app: String,
-        #[arg(long)]
-        identity: String,
-        #[arg(long)]
-        bundle: String,
-        #[arg(long)]
-        provider: Option<String>,
-    },
+    /// Inspect, install or recover an approved environment.
+    Bootstrap(charter_bootstrap::Args),
     Inventory {
         org: String,
     },
@@ -68,32 +52,17 @@ enum Cmd {
 }
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Cmd::Bootstrap(ref b) = args.cmd {
+        let out = charter_bootstrap::run(b)?;
+        println!("{}", serde_json::to_string_pretty(&out)?);
+        if out["pending"].is_string() {
+            std::process::exit(3)
+        }
+        return Ok(());
+    }
     let p = Policy::parse(&std::fs::read(args.policy)?)?;
     let out = match &args.cmd {
-        Cmd::Bootstrap {
-            app,
-            recipient,
-            output,
-        } => charter_server::bootstrap::start(
-            &p,
-            app.as_ref()
-                .or(p.controller_app.as_ref())
-                .context("specify an app")?,
-            recipient,
-            output,
-        )?,
-        Cmd::Provision {
-            app,
-            identity,
-            bundle,
-            provider,
-        } => charter_runtime::apps::provision(
-            p.applications.get(app).context("unknown app")?,
-            app,
-            &std::fs::read(bundle)?,
-            &std::fs::read_to_string(identity)?,
-            provider.as_deref(),
-        )?,
+        Cmd::Bootstrap(_) => unreachable!(),
         Cmd::Inventory { org } => p.inventory(org)?,
         Cmd::Applications { org } => {
             ensure!(p.organisations.contains_key(org), "unknown organisation");

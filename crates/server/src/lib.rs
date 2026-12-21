@@ -70,16 +70,18 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
         let a = p.applications.get(&name).context("unknown application")?;
         let bundle = apps::convert(a, &name, &code, &apps::recipient(&key)?)?;
         s.save_bundle(&name, &bundle)?;
+        apps::hosted(&name, apps::register(&bundle))?;
+        s.delivered(&name)?;
         s.record(&a.owner, "registered", &json!({"application":name}))?;
         return Ok(
-            json!({"message":"Registration saved. Return to the dashboard to download the encrypted credentials and install the app."}),
+            json!({"message":"Registration saved. Return to the dashboard to install the app and verify access."}),
         );
     }
     let token = header(r, "Authorization");
     let read = secret("CHARTER_READ_FILE")?;
     let admin =
         secret("CHARTER_APPROVAL_FILE").is_ok_and(|v| v != read && token == format!("Bearer {v}"));
-    if method == "POST" && matches!(path.as_str(), "/v1/register" | "/v1/bundle") {
+    if method == "POST" && matches!(path.as_str(), "/v1/register" | "/v1/connect") {
         let reg = secret("CHARTER_REGISTRATION_FILE")?;
         ensure!(
             reg != read && !admin && token == format!("Bearer {reg}"),
@@ -88,9 +90,39 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
         let body: Value = serde_json::from_slice(&buf)?;
         let name = body["name"].as_str().context("name")?;
         let a = p.applications.get(name).context("unknown application")?;
-        if path == "/v1/bundle" {
-            return Ok(json!({"bundle":apps::encode(&s.bundle(name)?)}));
+        if path == "/v1/connect" {
+            ensure!(!a.external, "external application");
+            if let Ok(bundle) = s.bundle(name) {
+                apps::hosted(name, apps::register(&bundle))?;
+                s.delivered(name)?;
+            }
+            let result = apps::hosted(name, json!({"action":"refresh"}))?;
+            ensure!(
+                a.app_id.is_none_or(|id| result["app_id"] == id),
+                "wrong app"
+            );
+            for (org, target) in &a.installations {
+                ensure!(
+                    result["installations"][org]
+                        .as_u64()
+                        .is_some_and(|id| target
+                            .installation_id
+                            .is_none_or(|expected| expected == id)),
+                    "installation missing or changed"
+                );
+                s.enqueue(org, None, 0)?;
+            }
+            return Ok(json!({"verified":true,"installations":result["installations"]}));
         }
+        ensure!(
+            !a.external && a.app_id.is_none(),
+            "already registered or external"
+        );
+        let status = apps::hosted(name, json!({"action":"status"}))?;
+        ensure!(
+            status["registered"] == false && status["revoked"] != true,
+            "registration unavailable"
+        );
         let (url, key) = registration_config()?;
         let _ = apps::recipient(&key)?;
         let _ = a.manifest(name, &url)?;
@@ -111,7 +143,15 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
             let mut rows = vec![];
             for (name, a) in &p.applications {
                 if let Some(i) = a.installations.get(org) {
-                    rows.push(json!({"name":name,"owner":a.owner,"app_id":a.app_id,"installation_id":i.installation_id,"external":a.external,"consumers":i.consumers,"permissions":a.permissions,"repositories":i.repositories,"install_url":a.install_url(name),"bundle":s.bundle(name).is_ok(),"can_register":registration_config().is_ok()&&!a.external&&a.app_id.is_none()&&(org==a.owner||!a.installations.contains_key(&a.owner))}));
+                    let status =
+                        if a.app_id.is_none() && !a.external && registration_config().is_ok() {
+                            apps::hosted(name, json!({"action":"status"}))
+                                .ok()
+                                .filter(|v| v["revoked"] != true)
+                        } else {
+                            None
+                        };
+                    rows.push(json!({"name":name,"owner":a.owner,"app_id":a.app_id,"installation_id":i.installation_id,"external":a.external,"consumers":i.consumers,"permissions":a.permissions,"repositories":i.repositories,"install_url":a.install_url(name),"registered":s.bundle(name).is_ok()||status.as_ref().is_some_and(|v|v["registered"]==true),"can_register":status.is_some()&&(org==a.owner||!a.installations.contains_key(&a.owner))}));
                 }
             }
             Ok(json!(rows))
@@ -284,5 +324,10 @@ fn registration_config() -> Result<(String, String)> {
             && url.password().is_none(),
         "invalid callback"
     );
-    Ok((value, env::var("CHARTER_RECIPIENT")?))
+    Ok((
+        value,
+        fs::read_to_string(env::var("CHARTER_RECIPIENT_FILE")?)?
+            .trim()
+            .to_owned(),
+    ))
 }

@@ -58,7 +58,7 @@ spec:
             - {name: CHARTER_ENABLE_WRITES, value: {{ .Values.writes | quote }}}
             {{- if .Values.registration.callback }}
             - {name: CHARTER_CALLBACK_URL, value: {{ .Values.registration.callback | quote }}}
-            - {name: CHARTER_RECIPIENT, value: {{ required "registration.recipient required" .Values.registration.recipient | quote }}}
+            - {name: CHARTER_RECIPIENT_FILE, value: /credentials/recipient}
             - {name: CHARTER_REGISTRATION_FILE, value: /credentials/registration}
             {{- end }}
             - {name: CHARTER_READ_FILE, value: /credentials/read}

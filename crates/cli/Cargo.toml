@@ -13,3 +13,7 @@ charter-github = { path = "../github" }
 charter-runtime = { path = "../runtime" }
 charter-server = { path = "../server" }
 reqwest.workspace = true
+charter-bootstrap = { path = "../bootstrap" }
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,5 +1,4 @@
-//! GitHub credentials cross the process boundary only in an encrypted bundle
-//! or through stdin of the explicitly selected local provisioning program.
+//! GitHub registration and encrypted credential delivery.
 use super::*;
 use base64::{
     Engine,
@@ -11,11 +10,7 @@ use ring::{
     rand::{SecureRandom, SystemRandom},
     signature::{RSA_PKCS1_SHA256, RsaKeyPair},
 };
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-    time::Duration,
-};
+use std::time::Duration;
 
 fn client() -> Result<Client> {
     Ok(Client::builder()
@@ -60,6 +55,15 @@ pub fn convert(
         .map_err(|_| anyhow::anyhow!("invalid conversion response"))?;
     seal(a, name, &v, key)
 }
+fn registration_hash(a: &Application) -> String {
+    let mut shape = a.clone();
+    shape.app_id = None;
+    shape.client_id = None;
+    for i in shape.installations.values_mut() {
+        i.installation_id = None
+    }
+    hash(&shape)
+}
 fn seal(a: &Application, name: &str, v: &Value, key: &age::x25519::Recipient) -> Result<Vec<u8>> {
     check_identity(a, name, v)?;
     ensure!(
@@ -68,7 +72,7 @@ fn seal(a: &Application, name: &str, v: &Value, key: &age::x25519::Recipient) ->
             && (a.webhook.is_none() || v["webhook_secret"].is_string()),
         "incomplete conversion"
     );
-    let data = json!({"slug":name,"owner":a.owner,"id":v["id"],"client_id":v["client_id"],"client_secret":v["client_secret"],"pem":v["pem"],"webhook_secret":v["webhook_secret"],"policy":hash(a)});
+    let data = json!({"slug":name,"owner":a.owner,"id":v["id"],"client_id":v["client_id"],"client_secret":v["client_secret"],"pem":v["pem"],"webhook_secret":v["webhook_secret"],"policy":registration_hash(a)});
     Ok(age::encrypt(key, &serde_json::to_vec(&data)?)?)
 }
 fn check_identity(a: &Application, name: &str, v: &Value) -> Result<()> {
@@ -165,19 +169,32 @@ pub fn audit(api: &dyn Api, p: &Policy, org: &str) -> Result<Vec<Value>> {
             continue;
         };
         let found = installed.iter().find(|v| v["app_slug"] == *name);
-        let errors = match (a.app_id, found) {
+        let registration =
+            if a.app_id.is_none() && !a.external && std::env::var_os("CHARTER_BROKER").is_some() {
+                hosted(name, json!({"action":"status"})).ok().filter(|r| {
+                    r["registered"] == true
+                        && r["installations"][org].is_u64()
+                        && found.is_some_and(|v| v["id"] == r["installations"][org])
+                })
+            } else {
+                None
+            };
+        let app_id = a
+            .app_id
+            .or_else(|| registration.as_ref()?.get("app_id")?.as_u64());
+        let errors = match (app_id, found) {
             (None, Some(_)) => vec!["unverified registration"],
             (None, None) => vec!["registration required"],
             (_, None) => vec!["installation missing"],
             (Some(id), Some(v)) => {
                 let mut errors = problems(a, i, id, v);
                 if i.repositories.is_some() {
-                    errors.push("verify repository list with provisioning command");
+                    errors.push("verify selected repositories on GitHub");
                 }
                 errors
             }
         };
-        rows.push(json!({"name":name,"issues":errors,"installation_id":found.map(|v|&v["id"]),"install_url":a.install_url(name),"permissions":a.permissions,"consumers":i.consumers,"owner":a.owner,"external":a.external,"app_id":a.app_id}));
+        rows.push(json!({"name":name,"issues":errors,"installation_id":found.map(|v|&v["id"]),"install_url":a.install_url(name),"permissions":a.permissions,"consumers":i.consumers,"owner":a.owner,"external":a.external,"app_id":app_id}));
     }
     for v in installed {
         if !rows.iter().any(|r| r["name"] == v["app_slug"]) {
@@ -192,12 +209,11 @@ fn github(c: &Client, path: &str, token: &str, post: bool) -> Result<Value> {
     let req = if post { c.post(url) } else { c.get(url) };
     Ok(req.bearer_auth(token).send()?.error_for_status()?.json()?)
 }
-pub fn provision(
+pub fn verify_installations(
     a: &Application,
     name: &str,
     bundle: &[u8],
     identity: &str,
-    provider: Option<&str>,
 ) -> Result<Value> {
     ensure!(slug(name) && !a.external, "invalid app");
     let key = identity
@@ -208,7 +224,7 @@ pub fn provision(
         .map_err(|_| anyhow::anyhow!("invalid age identity"))?;
     let data: Value = serde_json::from_slice(&age::decrypt(&key, bundle)?)?;
     ensure!(
-        data["slug"] == name && data["owner"] == a.owner && data["policy"] == hash(a),
+        data["slug"] == name && data["owner"] == a.owner && data["policy"] == registration_hash(a),
         "registration or policy changed"
     );
     let id = data["id"].as_u64().context("app id")?;
@@ -281,32 +297,56 @@ pub fn provision(
         }
         targets.push(json!({"organisation":org,"installation_id":install,"consumers":i.consumers}));
     }
-    let mut report =
-        json!({"app":name,"app_id":id,"client_id":data["client_id"],"installations":targets});
-    if let Some(cmd) = provider {
-        ensure!(
-            std::path::Path::new(cmd).is_absolute(),
-            "use an absolute provider path"
-        );
-        let mut child = Command::new(cmd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
-        let mut input = child.stdin.take().context("provider stdin")?;
-        let result=input.write_all(&serde_json::to_vec(&json!({"registration":report,"private_key":data["pem"],"webhook_secret":data["webhook_secret"]}))?);
-        drop(input);
-        let status = child.wait()?;
-        result?;
-        ensure!(status.success(), "provider failed");
-        report["provisioned"] = json!(true);
-    }
-    Ok(report)
+    Ok(json!({"app":name,"app_id":id,"client_id":data["client_id"],"installations":targets}))
 }
-pub fn encode(data: &[u8]) -> String {
-    STANDARD.encode(data)
+/// Only ciphertext crosses this interface. Tokens are never forwarded on redirects.
+pub fn registry(endpoint: &str, token: &str, name: &str, message: Value) -> Result<Value> {
+    ensure!(
+        slug(name) && !token.trim().is_empty(),
+        "invalid registry request"
+    );
+    let url = url::Url::parse(endpoint)?;
+    ensure!(
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none(),
+        "invalid registry address"
+    );
+    Ok(Client::builder()
+        .no_proxy()
+        .redirect(redirect::Policy::none())
+        .timeout(Duration::from_secs(90))
+        .build()?
+        .post(format!(
+            "{}/v1/registrations/{name}",
+            endpoint.trim_end_matches('/')
+        ))
+        .bearer_auth(token.trim())
+        .json(&message)
+        .send()?
+        .error_for_status()?
+        .json()?)
 }
-
+pub fn hosted(name: &str, message: Value) -> Result<Value> {
+    registry(
+        &std::env::var("CHARTER_BROKER")?,
+        &std::fs::read_to_string(std::env::var("CHARTER_IDENTITY_FILE")?)?,
+        name,
+        message,
+    )
+}
+pub fn register(bundle: &[u8]) -> Value {
+    json!({"action":"register","bundle":STANDARD.encode(bundle)})
+}
+pub fn webhook(bundle: &[u8], identity: &age::x25519::Identity) -> Result<String> {
+    let data: Value = serde_json::from_slice(&age::decrypt(identity, bundle)?)?;
+    Ok(data["webhook_secret"]
+        .as_str()
+        .context("missing webhook secret")?
+        .to_owned())
+}
 #[cfg(test)]
 mod tests {
     use super::*;

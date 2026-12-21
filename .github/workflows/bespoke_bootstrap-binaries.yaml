@@ -1,0 +1,46 @@
+name: Charter binaries
+on:
+  repository_dispatch:
+    types: [release-published]
+permissions:
+  contents: write
+jobs:
+  publish:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner:
+          - ${{ fromJSON(vars.RUNNER_PROFILES)[vars.RUNNER_PROFILE].default }}
+          - ${{ fromJSON(vars.RUNNER_PROFILES)[vars.RUNNER_PROFILE].macos }}
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ github.event.client_payload['release-tag'] }}
+      SHA: ${{ github.event.client_payload.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.client_payload.ref }}
+          persist-credentials: false
+      - name: Check release identity
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [[ "$TAG" =~ ^(charter-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          test "$(git rev-parse HEAD)" = "$SHA"
+          test "$(git rev-parse "refs/tags/$TAG^{commit}")" = "$SHA"
+          gh release view "$TAG" >/dev/null
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build native command
+        shell: bash
+        run: |
+          cargo build --release --locked -p charter
+          name="charter-$(rustc -vV | awk '/^host:/ {print $2}')"
+          cp target/release/charter "$name"
+          "./$name" bootstrap --help
+          shasum -a 256 "$name" > "$name.sha256"
+          echo "ASSET=$name" >> "$GITHUB_ENV"
+      - name: Attach binary and checksum
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ASSET" "$ASSET.sha256"
