@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0](https://github.com/jr200-labs/charter/compare/charter-v0.1.1...charter-v0.2.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* bootstrap GitHub Apps and Flux from a local Charter binary
+
+### Features
+
+* bootstrap GitHub Apps and Flux from a local Charter binary ([601b01a](https://github.com/jr200-labs/charter/commit/601b01a6566e7b30f3fda5e47a493f42a3ac036f))
+
 ## [0.1.1](https://github.com/jr200-labs/charter/compare/charter-v0.1.0...charter-v0.1.1) (2026-12-21)
 
 
