@@ -179,6 +179,22 @@
           "bypass_actors"
         ]
       }
+    },
+    "controller_app": {
+      "type": "string",
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+      "maxLength": 100
+    },
+    "applications": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+        "maxLength": 100
+      },
+      "additionalProperties": {
+        "$ref": "#/$defs/application"
+      }
     }
   },
   "required": [
@@ -229,6 +245,103 @@
             "minLength": 1
           },
           "uniqueItems": true
+        }
+      }
+    },
+    "installation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "installation_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "consumers": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-z0-9-]+/[a-z0-9-]+$"
+          }
+        },
+        "repositories": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9._-]+$"
+          },
+          "minItems": 1
+        }
+      }
+    },
+    "application": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "owner",
+        "installations"
+      ],
+      "properties": {
+        "owner": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+          "maxLength": 100
+        },
+        "public": {
+          "type": "boolean"
+        },
+        "external": {
+          "type": "boolean"
+        },
+        "app_id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "client_id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        },
+        "webhook": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://"
+        },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "read",
+              "write"
+            ]
+          }
+        },
+        "events": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]+$"
+          }
+        },
+        "device_flow_required": {
+          "type": "boolean"
+        },
+        "installations": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+            "maxLength": 100
+          },
+          "additionalProperties": {
+            "$ref": "#/$defs/installation"
+          },
+          "minProperties": 1
         }
       }
     }

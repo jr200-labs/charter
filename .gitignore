@@ -2,3 +2,7 @@
 *.db*
 docs/_site/
 docs/.quarto/
+
+*.age
+*.pem
+*.key

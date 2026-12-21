@@ -1,3 +1,4 @@
+pub mod apps;
 use anyhow::{Context, Result, ensure};
 use charter_core::{Policy, Scope, hash, patch, valid};
 use charter_github::Api;
@@ -263,7 +264,8 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
         }
     }
     ensure!(!inventory.is_empty(), "empty or inaccessible inventory");
-    let mut plan = json!({"org":org,"org_id":info["id"],"scope":filter,"policy":hash(p),"inventory":inventory,"changes":changes});
+    let applications = apps::audit(api, p, org)?;
+    let mut plan = json!({"applications":applications,"org":org,"org_id":info["id"],"scope":filter,"policy":hash(p),"inventory":inventory,"changes":changes});
     plan["id"] = json!(hash(&plan));
     Ok(plan)
 }
@@ -297,6 +299,14 @@ pub fn apply_until(
 ) -> Result<Value> {
     let plan = scan(api, p, org, filter)?;
     ensure!(plan["id"] == id, "stale plan");
+    if let Some(name) = &p.controller_app {
+        ensure!(
+            plan["applications"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|r| r["name"] == *name && r["issues"] == json!([]))),
+            "controller installation has drifted"
+        );
+    }
     for c in plan["changes"].as_array().unwrap() {
         if automatic && c["automatic"] != true {
             continue;

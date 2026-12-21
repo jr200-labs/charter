@@ -11,3 +11,4 @@ serde.workspace = true
 serde_yaml_ng.workspace = true
 sha2.workspace = true
 hex.workspace = true
+url = "2"

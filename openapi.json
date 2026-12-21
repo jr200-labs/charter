@@ -9,6 +9,11 @@
       "bearer": {
         "type": "http",
         "scheme": "bearer"
+      },
+      "registration": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Separate registration credential"
       }
     }
   },
@@ -215,6 +220,142 @@
                 ]
               }
             }
+          }
+        }
+      }
+    },
+    "/v1/{org}/applications": {
+      "get": {
+        "operationId": "applications",
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "403": {
+            "description": "Denied or unavailable"
+          }
+        },
+        "parameters": [
+          {
+            "in": "path",
+            "name": "org",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "summary": "List declared applications and installation links"
+      }
+    },
+    "/v1/register": {
+      "post": {
+        "operationId": "register",
+        "summary": "Create a one-use GitHub form for a declared application",
+        "security": [
+          {
+            "registration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "403": {
+            "description": "Denied or unavailable"
+          }
+        }
+      }
+    },
+    "/v1/bundle": {
+      "post": {
+        "operationId": "bundle",
+        "summary": "Download base64-encoded age ciphertext",
+        "security": [
+          {
+            "registration": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "name"
+                ],
+                "properties": {
+                  "name": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+                    "maxLength": 100
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "403": {
+            "description": "Denied or unavailable"
+          }
+        }
+      }
+    },
+    "/registration/callback": {
+      "get": {
+        "operationId": "callback",
+        "summary": "Complete a pending GitHub registration",
+        "security": [],
+        "parameters": [
+          {
+            "name": "state",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "in": "query"
+          },
+          {
+            "name": "code",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          },
+          "403": {
+            "description": "Denied or unavailable"
           }
         }
       }

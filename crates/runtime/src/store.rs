@@ -10,6 +10,7 @@ impl Store {
  CREATE TABLE IF NOT EXISTS jobs(org TEXT PRIMARY KEY,due INTEGER);
  CREATE TABLE IF NOT EXISTS deliveries(id TEXT PRIMARY KEY,ts INTEGER);
  CREATE TABLE IF NOT EXISTS runs(seq INTEGER PRIMARY KEY,org TEXT,ts INTEGER,status TEXT,data TEXT);
+ CREATE TABLE IF NOT EXISTS registrations(name TEXT PRIMARY KEY,state TEXT UNIQUE,policy TEXT,expires INTEGER,bundle BLOB);
  CREATE TABLE IF NOT EXISTS tickets(key TEXT PRIMARY KEY,org TEXT,id TEXT,until INTEGER,state TEXT);")?;
         Ok(Self(c))
     }
@@ -103,4 +104,43 @@ fn durable() {
     assert!(s.consume("other", "123", key, false).is_err());
     s.consume("example", "123", key, true).unwrap();
     assert!(s.consume("example", "123", key, false).is_err());
+}
+
+impl Store {
+    pub fn begin(&self, name: &str, policy: &str) -> Result<String> {
+        let state = crate::apps::nonce()?;
+        ensure!(self.0.execute("INSERT INTO registrations VALUES(?,?,?,?,NULL) ON CONFLICT(name) DO UPDATE SET state=excluded.state,policy=excluded.policy,expires=excluded.expires WHERE registrations.bundle IS NULL AND registrations.expires<=?",params![name,state,policy,now()+600,now()])?==1,"registration already pending or completed");
+        Ok(state)
+    }
+    pub fn claim(&self, state: &str, policy: &str) -> Result<String> {
+        Ok(self.0.query_row("UPDATE registrations SET state=NULL WHERE state=? AND policy=? AND expires>? AND bundle IS NULL RETURNING name",params![state,policy,now()],|r|r.get(0))?)
+    }
+    pub fn save_bundle(&self, name: &str, bundle: &[u8]) -> Result<()> {
+        ensure!(self.0.execute("UPDATE registrations SET bundle=? WHERE name=? AND state IS NULL AND bundle IS NULL",params![bundle,name])?==1,"registration conflict");
+        Ok(())
+    }
+    pub fn bundle(&self, name: &str) -> Result<Vec<u8>> {
+        Ok(self.0.query_row(
+            "SELECT bundle FROM registrations WHERE name=? AND bundle IS NOT NULL",
+            [name],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+#[test]
+fn registration_claims_expire_and_cannot_be_replayed() {
+    let s = Store::open(":memory:").unwrap();
+    let first = s.begin("example", "policy").unwrap();
+    assert!(s.begin("example", "policy").is_err());
+    assert!(s.claim(&first, "changed").is_err());
+    s.0.execute("UPDATE registrations SET expires=0", [])
+        .unwrap();
+    assert!(s.claim(&first, "policy").is_err());
+    let state = s.begin("example", "policy").unwrap();
+    assert_eq!(s.claim(&state, "policy").unwrap(), "example");
+    assert!(s.claim(&state, "policy").is_err());
+    s.save_bundle("example", b"encrypted").unwrap();
+    assert!(s.save_bundle("example", b"other").is_err());
+    assert_eq!(s.bundle("example").unwrap(), b"encrypted");
 }
