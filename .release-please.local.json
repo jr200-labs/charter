@@ -1,0 +1,11 @@
+{
+  "release-type": "simple",
+  "packages": {
+    ".": {
+      "component": "charter",
+      "package-name": "charter",
+      "include-component-in-tag": true
+    }
+  },
+  "initial-version": "0.1.0"
+}
