@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/jr200-labs/charter/compare/charter-v0.2.0...charter-v0.2.1) (2026-12-21)
+
+
+### Features
+
+* launch setup with a verified temporary release binary ([3b2e806](https://github.com/jr200-labs/charter/commit/3b2e806e67c0e86407aa8f2d7dc1de519ef1254d))
+
 ## [0.2.0](https://github.com/jr200-labs/charter/compare/charter-v0.1.1...charter-v0.2.0) (2026-12-21)
 
 
