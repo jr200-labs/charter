@@ -75,6 +75,10 @@ pub fn start(
             {
                 let encrypted = apps::convert(a, name, &code, &key)?;
                 save(&encrypted)?;
+                if a.variables_step(name).is_some() {
+                    let _=r.respond(Response::from_string("Registration saved. Follow the next setup prompt to enable Variables before installation."));
+                    return Ok(());
+                }
                 let link = a.install_url(name);
                 let _ = r.respond(Response::from_string(format!(
                     "Registration saved. Install the app in each configured organisation at {link}"

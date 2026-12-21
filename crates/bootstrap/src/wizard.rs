@@ -16,6 +16,18 @@ pub fn confirm(plan: &Value) -> Result<()> {
         "Approve setup",
     )
 }
+pub fn variables(url: &str, access: &str) -> Result<()> {
+    page(
+        "Enable repository variables",
+        &format!(
+            r#"<p>GitHub requires a separate step for this permission. Before installing the app, open <a target="_blank" rel="noreferrer" href="{}">Permissions &amp; events</a>. Under Repository permissions, set Variables to <strong>{}</strong> and save. Return here to check the change.</p>"#,
+            escape(url),
+            escape(access)
+        ),
+        "Check permission",
+    )
+}
+
 pub fn install(orgs: &[String], link: &str) -> Result<()> {
     page(
         "Approve installation",

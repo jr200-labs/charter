@@ -70,6 +70,12 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
         let a = p.applications.get(&name).context("unknown application")?;
         let bundle = apps::convert(a, &name, &code, &apps::recipient(&key)?)?;
         s.save_bundle(&name, &bundle)?;
+        if let Some((url, access)) = a.variables_step(&name) {
+            // Connect retries the saved bundle after the owner grants access.
+            return Ok(
+                json!({"message":format!("Registration saved. Set Repository permissions → Variables to {access} at {url} and save before installing. Then verify access in the dashboard."),"settings_url":url}),
+            );
+        }
         apps::hosted(&name, apps::register(&bundle))?;
         s.delivered(&name)?;
         s.record(&a.owner, "registered", &json!({"application":name}))?;

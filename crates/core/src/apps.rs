@@ -43,12 +43,30 @@ impl Application {
             !self.external && self.app_id.is_none() && slug(name) && slug(&self.owner),
             "registration already exists or is external"
         );
-        let mut v = json!({"name":name,"url":self.url,"public":self.public,"default_permissions":self.permissions,"default_events":self.events,"request_oauth_on_install":false,"redirect_url":redirect});
+        // GitHub rejects repository variables during manifest creation.
+        // Keep the full policy for registration and installation verification.
+        let mut initial = self.permissions.clone();
+        initial.remove("variables");
+        let mut v = json!({"name":name,"url":self.url,"public":self.public,"default_permissions":initial,"default_events":self.events,"request_oauth_on_install":false,"redirect_url":redirect});
         v["hook_attributes"] = match &self.webhook {
             Some(url) => json!({"url":url,"active":true}),
             None => json!({"active":false}),
         };
         Ok(v)
+    }
+    pub fn variables_step(&self, name: &str) -> Option<(String, &'static str)> {
+        let access = match self.permissions.get("variables")?.as_str() {
+            "write" => "Read and write",
+            "read" => "Read-only",
+            _ => return None,
+        };
+        Some((
+            format!(
+                "https://github.com/organizations/{}/settings/apps/{name}/permissions",
+                self.owner
+            ),
+            access,
+        ))
     }
     pub fn install_url(&self, name: &str) -> String {
         format!("https://github.com/apps/{name}/installations/new")
@@ -176,6 +194,28 @@ impl Policy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn defer_variables_only_in_the_registration_form() {
+        let p = Policy::parse(include_bytes!("../../../examples/apps.yaml")).unwrap();
+        let name = "example-governor";
+        let mut app = p.applications[name].clone();
+        let initial = app.manifest(name, "https://example.org/return").unwrap();
+        assert!(app.variables_step(name).is_none());
+        for (level, label) in [("read", "Read-only"), ("write", "Read and write")] {
+            app.permissions.insert("variables".into(), level.into());
+            assert_eq!(
+                app.manifest(name, "https://example.org/return").unwrap(),
+                initial
+            );
+            assert_eq!(app.permissions["variables"], level);
+            let (url, access) = app.variables_step(name).unwrap();
+            assert_eq!(
+                url,
+                "https://github.com/organizations/example/settings/apps/example-governor/permissions"
+            );
+            assert_eq!(access, label);
+        }
+    }
     #[test]
     fn registration_is_scoped_by_policy() {
         let mut p = Policy::parse(include_bytes!("../../../examples/apps.yaml")).unwrap();

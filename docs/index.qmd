@@ -53,6 +53,14 @@ Charter selects the X25519 key matching the configured recovery_recipient.
 Only that key is copied when creating a missing Flux decryption secret.
 Check the approved changes on the default branch before using remote setup.
 
+After you approve setup, follow the checks in your terminal. Charter opens a
+second page if you need to create a GitHub App. If your policy requests
+repository variables, Charter leaves that permission out of the creation form.
+Before installing, follow the link to **Permissions & events**, set
+**Repository permissions → Variables** to the level shown and save.
+Return to setup and select **Check permission**. If interrupted, rerun setup
+with the same recovery archive to reuse the saved registration.
+
 The registry must support the encrypted registration API. Configure the installer
 account as administrator, declare the controller owner, permissions, events and
 installations, and grant the hosted service access to the token alias

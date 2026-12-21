@@ -109,9 +109,12 @@ impl Cluster<'_> {
         self.wait_for(&r.namespace, "service", &r.service)
     }
     fn wait_for(&self, ns: &str, kind: &str, name: &str) -> Result<()> {
-        for _ in 0..60 {
+        for attempt in 0..60 {
             if self.exists(ns, kind, name)? {
                 return Ok(());
+            }
+            if attempt % 6 == 0 {
+                eprintln!("Waiting for {kind} {ns}/{name}…");
             }
             std::thread::sleep(std::time::Duration::from_secs(5));
         }
@@ -182,6 +185,7 @@ impl Cluster<'_> {
             )?;
         }
         for path in &f.resources {
+            eprintln!("Checking Flux configuration {path}…");
             let raw = git::read(&self.0.repository, path, Some(revision))?;
             let v: Value = serde_yaml_ng::from_slice(&raw)?;
             ensure!(
@@ -277,10 +281,12 @@ impl Cluster<'_> {
                     .as_str()
                     .filter(|s| slug(s))
                     .context("invalid resource")?;
+                eprintln!("Waiting for Flux to reconcile {name}…");
                 self.flux(&["reconcile", "kustomization", name, "--timeout=10m"])?;
             }
         }
         for t in &self.0.readiness {
+            eprintln!("Waiting for deployment {}/{}…", t.namespace, t.deployment);
             self.wait_for(&t.namespace, "deployment", &t.deployment)?;
             self.kubectl(
                 &[

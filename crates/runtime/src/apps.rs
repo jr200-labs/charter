@@ -209,12 +209,12 @@ fn github(c: &Client, path: &str, token: &str, post: bool) -> Result<Value> {
     let req = if post { c.post(url) } else { c.get(url) };
     Ok(req.bearer_auth(token).send()?.error_for_status()?.json()?)
 }
-pub fn verify_installations(
+fn live_app(
     a: &Application,
     name: &str,
     bundle: &[u8],
     identity: &str,
-) -> Result<Value> {
+) -> Result<(Client, String, Value)> {
     ensure!(slug(name) && !a.external, "invalid app");
     let key = identity
         .lines()
@@ -236,6 +236,24 @@ pub fn verify_installations(
         live["id"] == id && live["client_id"] == data["client_id"],
         "credential mismatch"
     );
+    Ok((c, token, live))
+}
+
+pub fn variables_ready(a: &Application, name: &str, bundle: &[u8], identity: &str) -> Result<bool> {
+    let (_, _, live) = live_app(a, name, bundle, identity)?;
+    Ok(a.permissions
+        .get("variables")
+        .is_some_and(|access| live["permissions"]["variables"].as_str() == Some(access.as_str())))
+}
+
+pub fn verify_installations(
+    a: &Application,
+    name: &str,
+    bundle: &[u8],
+    identity: &str,
+) -> Result<Value> {
+    let (c, token, live) = live_app(a, name, bundle, identity)?;
+    let id = live["id"].as_u64().context("app id")?;
     ensure!(
         live["permissions"] == json!(a.permissions) || {
             let mut expected = a.permissions.clone();
@@ -297,7 +315,7 @@ pub fn verify_installations(
         }
         targets.push(json!({"organisation":org,"installation_id":install,"consumers":i.consumers}));
     }
-    Ok(json!({"app":name,"app_id":id,"client_id":data["client_id"],"installations":targets}))
+    Ok(json!({"app":name,"app_id":id,"client_id":live["client_id"],"installations":targets}))
 }
 /// Only ciphertext crosses this interface. Tokens are never forwarded on redirects.
 pub fn registry(endpoint: &str, token: &str, name: &str, message: Value) -> Result<Value> {
