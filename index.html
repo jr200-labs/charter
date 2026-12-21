@@ -26,6 +26,41 @@ ul.task-list li input[type="checkbox"] {
   margin: 0 0.8em 0.2em -1em; /* quarto-specific, see https://github.com/quarto-dev/quarto-cli/issues/4556 */ 
   vertical-align: middle;
 }
+/* CSS for syntax highlighting */
+html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+  }
+pre.numberSource { margin-left: 3em;  padding-left: 4px; }
+div.sourceCode
+  {   }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
 </style>
 
 
@@ -46,7 +81,7 @@ ul.task-list li input[type="checkbox"] {
 <link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-b9721df53e3126dcaf6d7c6b2a286f7d.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-564dc524ab3cb7df09cf0dfcbec49bb2.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -142,7 +177,7 @@ ul.task-list li input[type="checkbox"] {
 <section id="run-regular-checks" class="level2">
 <h2 class="anchored" data-anchor-id="run-regular-checks">Run regular checks</h2>
 <p>Install a GitHub App for all repositories. Grant repository administration read access and checks read access. For shared rules include organisation administration read access. Grant write access only for settings managed here. A publishing policy also needs Actions variables access. Supply a rotating installation token in a file named after each organisation under <code>CHARTER_TOKEN_DIR</code>. Keep the signing key outside Charter.</p>
-<p>Set <code>CHARTER_READ_FILE</code>, <code>CHARTER_APPROVAL_FILE</code> and <code>CHARTER_WEBHOOK_FILE</code> to files containing three different random secrets of at least 32 characters. Keep approval access with the trusted reviewer. Run <code>charter serve</code> on persistent storage. Only expose the signed webhook path through HTTPS. Subscribe to repository and installation events and set each organisation’s <code>installation_id</code>. The service checks on startup and hourly even when events are missed.</p>
+<p>Set <code>CHARTER_READ_FILE</code>, <code>CHARTER_APPROVAL_FILE</code> and <code>CHARTER_WEBHOOK_FILE</code> to files containing three different random secrets of at least 32 characters. Keep approval access with the trusted reviewer. Run <code>charter serve</code> on persistent storage. Expose only the signed webhook path and, if enabled, the registration callback through HTTPS. Subscribe to repository and installation events and set each organisation’s <code>installation_id</code>. The service checks on startup and hourly even when events are missed.</p>
 <p>The Helm chart expects a ConfigMap with <code>charter.yaml</code> and a Secret with <code>read</code>, <code>approval</code>, <code>webhook</code> and the organisation token files. Change <code>policyRevision</code> when replacing the policy. Back up the database with SQLite’s backup command. Restore it with the service stopped and rotate approval credentials before restarting.</p>
 <p>Writes are off by default. Turn on writes only after checking the complete inventory. Setting <code>automate: true</code> additionally permits routine merge settings and new local protections. List sensitive repositories under <code>protected</code> to require review. Existing rules and shared changes always require review. No repository or ruleset is deleted.</p>
 </section>
@@ -150,6 +185,22 @@ ul.task-list li input[type="checkbox"] {
 <h2 class="anchored" data-anchor-id="connect-a-dashboard">Connect a dashboard</h2>
 <p>The <a href="https://github.com/jr200-labs/charter/blob/master/openapi.json">API description</a> lists the operations. Use a read credential on the dashboard server. Send an approved plan ID and ticket through a separate trusted service. Keep the approval credential out of browsers. If a request times out, check the latest run before trying again.</p>
 <p>The <a href="https://github.com/jr200-labs/charter/blob/master/charter.schema.json">policy schema</a> describes the settings. A repository inherits defaults, organisation settings, its named profile and finally an unexpired exception. Times are seconds since 1 January 1970 UTC. Exceptions follow the numeric repository ID through renames. Define author email lists separately per organisation. These check commit details and cannot prove who signed in.</p>
+</section>
+<section id="register-a-github-app" class="level2">
+<h2 class="anchored" data-anchor-id="register-a-github-app">Register a GitHub App</h2>
+<p>You can register the first App from your own computer before the service is running. Start with the <a href="https://github.com/jr200-labs/charter/blob/master/examples/apps.yaml">App example</a>. Save it as <code>charter.yaml</code>. Choose an available App name, replace the example owner and addresses, and check the permissions. Use a private App for a single owner. To share one registration, set <code>public: true</code> and list each organisation under both <code>organisations</code> and <code>installations</code>. Anyone can install a public App. Charter only trusts installations you declare and verify.</p>
+<p>Install age and keep the secret key outside the repository. Skip the first command if you already have a suitable key. Keep an encrypted backup of the key and the downloaded file.</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb1"><pre class="sourceCode sh code-with-copy"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="ex">age-keygen</span> <span class="at">-o</span> <span class="st">"</span><span class="va">$HOME</span><span class="st">/charter.key"</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">charter</span> bootstrap <span class="at">--recipient</span> <span class="st">"</span><span class="va">$(</span><span class="ex">age-keygen</span> <span class="at">-y</span> <span class="st">"</span><span class="va">$HOME</span><span class="st">/charter.key"</span><span class="va">)</span><span class="st">"</span> <span class="at">--output</span> <span class="st">"</span><span class="va">$HOME</span><span class="st">/app.age"</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<p>Open the local link within ten minutes. Review the owner, name and permissions on GitHub. Approve the registration, then follow the installation link once per organisation. Choose all repositories unless you listed specific names under <code>repositories</code>. The controller needs all repositories so it can find new ones. For another App, pass its name after <code>bootstrap</code>.</p>
+<div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb2"><pre class="sourceCode sh code-with-copy"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="ex">charter</span> provision example-governor <span class="at">--identity</span> <span class="st">"</span><span class="va">$HOME</span><span class="st">/charter.key"</span> <span class="at">--bundle</span> <span class="st">"</span><span class="va">$HOME</span><span class="st">/app.age"</span></span></code></pre></div><button title="Copy to Clipboard" class="code-copy-button"><i class="bi"></i></button></div>
+<p>This checks GitHub and prints the verified IDs. It leaves your files alone. Keep the original policy unchanged until verification and any provisioning are complete. For automatic setup add <code>--provider /absolute/path/to/program</code>. Only use a program you trust. It receives one JSON object on standard input with <code>private_key</code>, <code>webhook_secret</code> and <code>registration</code> containing <code>app</code>, <code>app_id</code>, <code>client_id</code> and <code>installations</code>. Each installation includes <code>organisation</code>, <code>installation_id</code> and <code>consumers</code>. The program must keep secrets out of logs and return zero only after success. The encrypted file also retains the OAuth client secret. Keep it private.</p>
+<p>Save the App ID and client ID under the App and the installation IDs under its installations. For the controller, copy each installation ID to the corresponding organisation too. Configure your credential service to issue separate tokens for each installation, or supply the organisation token files. Use the webhook secret from registration for the controller. Run <code>charter applications example</code> to compare access with GitHub. This requires organisation administration read access. Charter checks grants and events on each scan. Verify the exact list of selected repositories during provisioning. For third-party Apps use <code>external: true</code>, an App ID and the expected installation scope. Charter never creates or replaces their keys. Use <code>charter inventory example</code> for a shareable list of registered Apps without keys or consumers. If you require device flow, enable it in GitHub and check it separately. The inventory carries that requirement for an independent check.</p>
+</section>
+<section id="register-from-a-dashboard" class="level2">
+<h2 class="anchored" data-anchor-id="register-from-a-dashboard">Register from a dashboard</h2>
+<p>Set <code>CHARTER_CALLBACK_URL</code> to your HTTPS address ending in <code>/registration/callback</code>, <code>CHARTER_RECIPIENT</code> to your public age key and <code>CHARTER_REGISTRATION_FILE</code> to a separate random credential file. With Helm use <code>registration.callback</code>, <code>registration.recipient</code> and the <code>registration</code> secret entry. Keep the age secret key on your computer. Exclude callback query strings from access logs and keep all /v1 routes private.</p>
+<p>Your dashboard server can list Apps with the read credential. For registration it sends <code>{"name":"example-governor"}</code> to <code>POST /v1/register</code> using the registration credential. Post the returned manifest as a JSON string in a form field named <code>manifest</code> to the returned GitHub address. The callback accepts the one-use code for ten minutes. After approval, send the same request to <code>POST /v1/bundle</code> and decode the base64 <code>bundle</code> into an .age file. Install and verify it as above. A completed registration cannot be overwritten.</p>
 
 
 </section>
