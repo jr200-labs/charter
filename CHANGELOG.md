@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.2.5](https://github.com/jr200-labs/charter/compare/charter-v0.2.4...charter-v0.2.5) (2026-12-21)
+
+
+### Bug Fixes
+
+* keep setup retries in one tab and audit bootstrap checks ([87bcd1c](https://github.com/jr200-labs/charter/commit/87bcd1c1b2fe710e9be70371669b260b45eb9d76))
+* keep setup retries in one tab and audit bootstrap checks ([8c47ca0](https://github.com/jr200-labs/charter/commit/8c47ca05ce2edebb5f407a7452a8bc2d4bef0c2d))
+* log bootstrap progress locally before blocking operations ([528378a](https://github.com/jr200-labs/charter/commit/528378a55178b65f7dc2bee14348270ec8a9f0de))
+
 ## [0.2.4](https://github.com/jr200-labs/charter/compare/charter-v0.2.3...charter-v0.2.4) (2026-12-21)
 
 
