@@ -22,7 +22,15 @@ An audit leaves your settings untouched. [Read the guide](docs/index.qmd) to rev
 
 ## Set up GitHub Apps
 
-Run `charter bootstrap plan --repo example/operations` to see which cluster, organisations and permissions Charter will use. Run `init` in place of `plan` to start. You approve access on GitHub. Charter saves an encrypted recovery file and checks that each organisation can be reached. See the [setup guide](docs/index.qmd#register-a-github-app).
+On Apple silicon Macs or x86-64 Linux with glibc, replace `example/operations` with the repository containing your `bootstrap/charter.yaml`. Run this from any directory on your computer.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/jr200-labs/charter/master/setup.sh | bash -s -- example/operations
+```
+
+The [launcher](setup.sh) downloads the latest Charter binary, checks its SHA-256 checksum and removes the binary when it exits. Sign in with `gh` and configure `kubectl` first. Install the Flux CLI if your setup uses Flux. Charter asks for your age key file path if `SOPS_AGE_KEY_FILE` is unset. Review the settings in your browser before approving.
+
+Append `plan` to the command to inspect the settings without making changes. See the [setup guide](docs/index.qmd#register-a-github-app) for prerequisites and recovery.
 
 ## Contributing
 
