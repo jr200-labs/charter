@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/jr200-labs/charter/compare/charter-v0.2.2...charter-v0.2.3) (2026-12-21)
+
+
+### Bug Fixes
+
+* select the configured recovery key from an age identity file ([2f81e07](https://github.com/jr200-labs/charter/commit/2f81e0727a1a6bdfafab8db1b0f46cf5ca550cfc))
+
 ## [0.2.2](https://github.com/jr200-labs/charter/compare/charter-v0.2.1...charter-v0.2.2) (2026-12-21)
 
 
