@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1](https://github.com/jr200-labs/charter/compare/charter-v0.1.0...charter-v0.1.1) (2026-12-21)
+
+
+### Features
+
+* register GitHub Apps and verify installation access ([9244f12](https://github.com/jr200-labs/charter/commit/9244f12e4ab0ebddfc360e60184a82c2a0f2c00c))
+* register GitHub Apps and verify installation access ([032bae3](https://github.com/jr200-labs/charter/commit/032bae3eeaf2e0206e2ed6def9dd00462d6b6318))
+
 ## 0.1.0 (2026-12-21)
 
 
