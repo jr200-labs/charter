@@ -50,6 +50,11 @@ fn page(title: &str, body: &str, button: &str) -> Result<()> {
     .stdout(Stdio::null())
     .stderr(Stdio::null())
     .spawn();
+    serve(&server, &path, &html)
+}
+
+fn serve(server: &Server, path: &str, html: &str) -> Result<()> {
+    let host = server.server_addr().to_string();
     let until = std::time::Instant::now() + std::time::Duration::from_secs(600);
     while std::time::Instant::now() < until {
         let Some(r) = server.recv_timeout(std::time::Duration::from_secs(1))? else {
@@ -68,10 +73,11 @@ fn page(title: &str, body: &str, button: &str) -> Result<()> {
                 return Ok(());
             }
             if r.method().as_str() == "GET" {
-                let mut res = Response::from_string(html.clone());
+                let mut res = Response::from_string(html);
                 for (k, v) in [
                     ("Content-Type", "text/html; charset=utf-8"),
-                    ("Referrer-Policy", "no-referrer"),
+                    // Chromium sends Origin: null on form POSTs with no-referrer.
+                    ("Referrer-Policy", "same-origin"),
                     ("Cache-Control", "no-store"),
                     (
                         "Content-Security-Policy",
@@ -87,4 +93,37 @@ fn page(title: &str, body: &str, button: &str) -> Result<()> {
         r.respond(Response::empty(403))?;
     }
     bail!("approval expired")
+}
+
+#[test]
+fn local_form_preserves_its_origin_and_rejects_other_origins() {
+    let server = Server::http("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", server.server_addr());
+    let url = format!("{origin}/approve");
+    let worker = std::thread::spawn(move || serve(&server, "/approve", "<form method=post>"));
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let response = client.get(&url).send().unwrap();
+    assert_eq!(response.status(), 200);
+    for value in [None, Some("null"), Some("https://example.org")] {
+        let mut request = client.post(&url);
+        if let Some(value) = value {
+            request = request.header("Origin", value);
+        }
+        assert_eq!(request.send().unwrap().status(), 403);
+    }
+    assert_eq!(
+        client
+            .post(&url)
+            .header("Origin", origin)
+            .send()
+            .unwrap()
+            .status(),
+        200
+    );
+    worker.join().unwrap().unwrap();
+    assert_eq!(response.headers()["Referrer-Policy"], "same-origin");
 }
