@@ -36,7 +36,7 @@ spec:
     metadata:
       labels: {app: {{ .Release.Name }}}
       annotations:
-        policy-revision: {{ list .Values.policyRevision .Values.organisations .Values.defaults .Values.rulesets .Values.exceptions .Values.profiles | toJson | sha256sum | quote }}
+        policy-revision: {{ list .Values.applications .Values.controller_app .Values.policyRevision .Values.organisations .Values.defaults .Values.rulesets .Values.exceptions .Values.profiles | toJson | sha256sum | quote }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
@@ -56,6 +56,11 @@ spec:
             failureThreshold: 12
           env:
             - {name: CHARTER_ENABLE_WRITES, value: {{ .Values.writes | quote }}}
+            {{- if .Values.registration.callback }}
+            - {name: CHARTER_CALLBACK_URL, value: {{ .Values.registration.callback | quote }}}
+            - {name: CHARTER_RECIPIENT, value: {{ required "registration.recipient required" .Values.registration.recipient | quote }}}
+            - {name: CHARTER_REGISTRATION_FILE, value: /credentials/registration}
+            {{- end }}
             - {name: CHARTER_READ_FILE, value: /credentials/read}
             - {name: CHARTER_APPROVAL_FILE, value: /credentials/approval}
             - {name: CHARTER_WEBHOOK_FILE, value: /credentials/webhook}
@@ -83,5 +88,5 @@ spec:
         - name: identity
           projected:
             sources:
-              - serviceAccountToken: {audience: keymint, expirationSeconds: 600, path: token}
+              - serviceAccountToken: {audience: {{ .Values.brokerAudience | quote }}, expirationSeconds: 600, path: token}
         {{- end }}

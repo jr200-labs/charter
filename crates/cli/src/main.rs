@@ -16,6 +16,30 @@ struct Args {
 #[derive(Subcommand)]
 enum Cmd {
     Validate,
+    /// Register an application. The controller is selected when no name is given.
+    Bootstrap {
+        app: Option<String>,
+        #[arg(long)]
+        recipient: String,
+        #[arg(long)]
+        output: std::path::PathBuf,
+    },
+    /// Verify installations. An optional local provider receives secrets via stdin.
+    Provision {
+        app: String,
+        #[arg(long)]
+        identity: String,
+        #[arg(long)]
+        bundle: String,
+        #[arg(long)]
+        provider: Option<String>,
+    },
+    Inventory {
+        org: String,
+    },
+    Applications {
+        org: String,
+    },
     Discover {
         org: String,
     },
@@ -46,6 +70,39 @@ fn main() -> Result<()> {
     let args = Args::parse();
     let p = Policy::parse(&std::fs::read(args.policy)?)?;
     let out = match &args.cmd {
+        Cmd::Bootstrap {
+            app,
+            recipient,
+            output,
+        } => charter_server::bootstrap::start(
+            &p,
+            app.as_ref()
+                .or(p.controller_app.as_ref())
+                .context("specify an app")?,
+            recipient,
+            output,
+        )?,
+        Cmd::Provision {
+            app,
+            identity,
+            bundle,
+            provider,
+        } => charter_runtime::apps::provision(
+            p.applications.get(app).context("unknown app")?,
+            app,
+            &std::fs::read(bundle)?,
+            &std::fs::read_to_string(identity)?,
+            provider.as_deref(),
+        )?,
+        Cmd::Inventory { org } => p.inventory(org)?,
+        Cmd::Applications { org } => {
+            ensure!(p.organisations.contains_key(org), "unknown organisation");
+            json!(charter_runtime::apps::audit(
+                &Github::connect(org, &p, false)?,
+                &p,
+                org
+            )?)
+        }
         Cmd::Validate => json!({"valid":true,"policy":charter_core::hash(&p)}),
         Cmd::Serve { listen } => return charter_server::serve(p, args.db, listen.clone()),
         Cmd::Apply { org, id, ticket } => {
@@ -56,7 +113,7 @@ fn main() -> Result<()> {
             );
             let until = Store::open(&args.db)?.consume(org, id, ticket, false)?;
             public(&charter_runtime::apply_until(
-                &Github::connect(org)?,
+                &Github::connect(org, &p, true)?,
                 &p,
                 org,
                 None,
@@ -76,7 +133,7 @@ fn main() -> Result<()> {
             } else {
                 None
             };
-            let plan = public(&scan(&Github::connect(org)?, &p, org, filter)?);
+            let plan = public(&scan(&Github::connect(org, &p, false)?, &p, org, filter)?);
             match args.cmd {
                 Cmd::Plan { .. } => {
                     json!({"approval":Store::open(&args.db)?.issue(org,plan["id"].as_str().unwrap())?,"plan":plan})

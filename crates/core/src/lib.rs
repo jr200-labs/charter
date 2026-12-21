@@ -1,4 +1,5 @@
 //! Policy resolution has no network or storage dependencies.
+pub mod apps;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -44,6 +45,9 @@ pub struct Org {
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Policy {
+    #[serde(default)]
+    pub applications: Map<String, apps::Application>,
+    pub controller_app: Option<String>,
     #[serde(rename = "apiVersion")]
     pub version: String,
     pub defaults: Layer,
@@ -94,6 +98,7 @@ impl Policy {
             p.version == "charter/v1" && !p.organisations.is_empty(),
             "expected charter/v1 and organisations"
         );
+        p.validate_apps()?;
         let mut installations = Set::new();
         for (n, o) in &mut p.organisations {
             if !o.allowed_author_emails.is_empty() {

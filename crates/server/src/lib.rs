@@ -1,6 +1,8 @@
+pub mod bootstrap;
 use anyhow::{Context, Result, ensure};
 use charter_core::Policy;
 use charter_github::Github;
+use charter_runtime::apps;
 use charter_runtime::{apply, now, public, scan, store::Store};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
@@ -59,10 +61,42 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
         s.enqueue(org, Some(&d), 0)?;
         return Ok(json!({"queued":true}));
     }
+    if method == "GET"
+        && let Some(q) = path.strip_prefix("/registration/callback?")
+    {
+        let (state, code) = bootstrap::callback(q)?;
+        let (url, key) = registration_config()?;
+        let name = s.claim(&state, &charter_core::hash(&(p, url, &key)))?;
+        let a = p.applications.get(&name).context("unknown application")?;
+        let bundle = apps::convert(a, &name, &code, &apps::recipient(&key)?)?;
+        s.save_bundle(&name, &bundle)?;
+        s.record(&a.owner, "registered", &json!({"application":name}))?;
+        return Ok(
+            json!({"message":"Registration saved. Return to the dashboard to download the encrypted credentials and install the app."}),
+        );
+    }
     let token = header(r, "Authorization");
     let read = secret("CHARTER_READ_FILE")?;
     let admin =
         secret("CHARTER_APPROVAL_FILE").is_ok_and(|v| v != read && token == format!("Bearer {v}"));
+    if method == "POST" && matches!(path.as_str(), "/v1/register" | "/v1/bundle") {
+        let reg = secret("CHARTER_REGISTRATION_FILE")?;
+        ensure!(
+            reg != read && !admin && token == format!("Bearer {reg}"),
+            "registration credential required"
+        );
+        let body: Value = serde_json::from_slice(&buf)?;
+        let name = body["name"].as_str().context("name")?;
+        let a = p.applications.get(name).context("unknown application")?;
+        if path == "/v1/bundle" {
+            return Ok(json!({"bundle":apps::encode(&s.bundle(name)?)}));
+        }
+        let (url, key) = registration_config()?;
+        let _ = apps::recipient(&key)?;
+        let _ = a.manifest(name, &url)?;
+        let state = s.begin(name, &charter_core::hash(&(p, &url, &key)))?;
+        return apps::registration(a, name, &url, &state);
+    }
     ensure!(admin || token == format!("Bearer {read}"), "authentication");
     if path == "/v1/organisations" && method == "GET" {
         return Ok(json!(p.organisations.keys().collect::<Vec<_>>()));
@@ -73,6 +107,15 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
         .context("path")?;
     ensure!(p.organisations.contains_key(org), "scope");
     match (method.as_str(), action) {
+        ("GET", "applications") => {
+            let mut rows = vec![];
+            for (name, a) in &p.applications {
+                if let Some(i) = a.installations.get(org) {
+                    rows.push(json!({"name":name,"owner":a.owner,"app_id":a.app_id,"installation_id":i.installation_id,"external":a.external,"consumers":i.consumers,"permissions":a.permissions,"repositories":i.repositories,"install_url":a.install_url(name),"bundle":s.bundle(name).is_ok(),"can_register":registration_config().is_ok()&&!a.external&&a.app_id.is_none()&&(org==a.owner||!a.installations.contains_key(&a.owner))}));
+                }
+            }
+            Ok(json!(rows))
+        }
         ("GET", "runs") => s.history(org),
         ("POST", "refresh") => {
             s.enqueue(org, None, 0)?;
@@ -109,7 +152,7 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
                 return Ok(json!({"cancelled":true}));
             }
             s.enqueue(org, None, 0)?;
-            let res = Github::connect(org)
+            let res = Github::connect(org, p, true)
                 .and_then(|api| charter_runtime::apply_until(&api, p, org, None, id, false, until));
             s.record(
                 org,
@@ -146,7 +189,7 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                         .organisations
                         .get(&org)
                         .context("removed organisation")?;
-                    let api = Github::connect(&org)?;
+                    let api = Github::connect(&org, &policy, false)?;
                     let plan = scan(&api, &policy, &org, None)?;
                     if writes()
                         && o.automate
@@ -158,7 +201,7 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                     {
                         queue.record(&org, "automatic", &plan)?;
                         return apply(
-                            &api,
+                            &Github::connect(&org, &policy, true)?,
                             &policy,
                             &org,
                             None,
@@ -211,6 +254,8 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
             let _ = r.respond(
                 Response::from_string(v.to_string())
                     .with_status_code(code)
+                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+                    .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap())
                     .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
             );
         }
@@ -225,4 +270,19 @@ fn signatures() {
         sig
     ));
     assert!(!verify(b"key", b"modified", sig));
+}
+
+fn registration_config() -> Result<(String, String)> {
+    let value = env::var("CHARTER_CALLBACK_URL")?;
+    let url = url::Url::parse(&value)?;
+    ensure!(
+        url.scheme() == "https"
+            && url.path() == "/registration/callback"
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && url.username().is_empty()
+            && url.password().is_none(),
+        "invalid callback"
+    );
+    Ok((value, env::var("CHARTER_RECIPIENT")?))
 }

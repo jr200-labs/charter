@@ -20,6 +20,10 @@ cargo run --locked -- --policy examples/charter.yaml audit your-organisation
 
 An audit leaves your settings untouched. [Read the guide](docs/index.qmd) to review changes or set up automatic checks.
 
+## Set up GitHub Apps
+
+Charter can fill in the GitHub form for you, check which repositories each App can use and save its keys in an encrypted file. You approve the App and its access on GitHub. See the [example](examples/apps.yaml) and [setup guide](docs/index.qmd#register-a-github-app).
+
 ## Contributing
 
 Run `cargo test --workspace --locked` before opening a pull request. Use made-up accounts in examples and tests.

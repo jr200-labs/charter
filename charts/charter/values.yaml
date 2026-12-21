@@ -2,6 +2,11 @@ image: ghcr.io/jr200-labs/charter:v0.1.0
 policyConfigMap: charter-policy
 credentialsSecret: charter-credentials
 broker: ""
+brokerAudience: charter
 writes: false
 storage: 2Gi
 policyRevision: ""
+
+registration:
+  callback: ""
+  recipient: ""

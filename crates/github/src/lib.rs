@@ -17,6 +17,7 @@ pub trait Api {
             let rows = v
                 .as_array()
                 .or_else(|| v["repositories"].as_array())
+                .or_else(|| v["installations"].as_array())
                 .context("invalid list")?;
             all.extend(rows.iter().cloned());
             if rows.len() < 100 {
@@ -31,7 +32,32 @@ pub struct Github {
     token: String,
 }
 impl Github {
-    pub fn connect(org: &str) -> Result<Self> {
+    pub fn connect(org: &str, policy: &charter_core::Policy, write: bool) -> Result<Self> {
+        let config = policy
+            .organisations
+            .get(org)
+            .context("unknown organisation")?;
+        let mut scope = json!({});
+        if let Some(app) = &policy.controller_app {
+            ensure!(
+                config.installation_id.is_some(),
+                "controller installation not verified"
+            );
+            let mut permissions = policy.applications[app].permissions.clone();
+            for (name, level) in &mut permissions {
+                if !write
+                    || name == "organization_administration"
+                        && config.scope == charter_core::Scope::Repository
+                {
+                    *level = "read".into();
+                }
+            }
+            if config.publishers.is_empty() {
+                permissions.remove("variables");
+            }
+            scope = json!({"permissions":permissions});
+        }
+
         ensure!(valid(org), "invalid owner");
         let client = Client::builder()
             .timeout(Duration::from_secs(25))
@@ -43,7 +69,7 @@ impl Github {
             let answer: Value = client
                 .post(format!("{}/token/charter-{org}", url.trim_end_matches('/')))
                 .bearer_auth(sa.trim())
-                .json(&json!({}))
+                .json(&scope)
                 .send()?
                 .error_for_status()?
                 .json()?;
