@@ -48,7 +48,9 @@ secrets, request a short-lived installer token and forward the registry port.
 Copy the [setup file](https://github.com/jr200-labs/charter/blob/master/examples/bootstrap.yaml)
 to `bootstrap/charter.yaml` in your settings repository. Set the repository,
 branch, context, policy path, registry, destinations and recovery public key.
-Keep the corresponding age identity outside Git. Use a single identity per file.
+Keep the corresponding age identity outside Git. The file can contain several age keys.
+Charter selects the X25519 key matching the configured recovery_recipient.
+Only that key is copied when creating a missing Flux decryption secret.
 Check the approved changes on the default branch before using remote setup.
 
 The registry must support the encrypted registration API. Configure the installer

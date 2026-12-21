@@ -129,7 +129,7 @@ impl Cluster<'_> {
         }
         Ok(())
     }
-    pub fn foundation(&self, identity: &Path, revision: &str) -> Result<()> {
+    pub fn foundation(&self, identity: &Identity, revision: &str) -> Result<()> {
         let Some(f) = &self.0.flux else { return Ok(()) };
         let ns = "flux-system";
         if !self.exists(ns, "deployment", "source-controller")? {
@@ -178,7 +178,7 @@ impl Cluster<'_> {
             self.secret(
                 ns,
                 "sops-age",
-                json!({"age.agekey":super::identity(&fs::read_to_string(identity)?)?.to_string().expose_secret()}),
+                json!({"age.agekey":identity.to_string().expose_secret()}),
             )?;
         }
         for path in &f.resources {
