@@ -1,0 +1,90 @@
+use super::*;
+use tiny_http::{Header, Response, Server};
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+pub fn confirm(plan: &Value) -> Result<()> {
+    page(
+        "Review installation",
+        &format!(
+            "<p>Connect this cluster, store encrypted credentials and propose verified installation IDs for review.</p><pre>{}</pre>",
+            escape(&serde_json::to_string_pretty(plan)?)
+        ),
+        "Approve setup",
+    )
+}
+pub fn install(orgs: &[String], link: &str) -> Result<()> {
+    page(
+        "Approve installation",
+        &format!(
+            "<p>Open GitHub once for each remaining organisation. Return here when finished.</p><ul>{}</ul>",
+            orgs.iter()
+                .map(|s| format!(
+                    "<li><a target=_blank rel=noreferrer href=\"{}\">Install for {}</a></li>",
+                    escape(link),
+                    escape(s)
+                ))
+                .collect::<String>()
+        ),
+        "Check installations",
+    )
+}
+fn page(title: &str, body: &str, button: &str) -> Result<()> {
+    let server = Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
+    let host = server.server_addr().to_string();
+    let path = format!("/{}", apps::nonce()?);
+    let url = format!("http://{host}{path}");
+    let html = format!(
+        r#"<!doctype html><meta charset=utf-8><title>Charter setup</title><style>body{{font:17px/1.5 system-ui;max-width:44rem;margin:6vh auto;padding:1rem;color:#142b36}}pre{{overflow:auto;background:#eff5f6;padding:1rem}}button{{background:#12564f;color:white;border:0;padding:1rem 1.5rem;border-radius:.4rem;font:inherit}}</style><strong>Charter / Setup</strong><h1>{title}</h1>{body}<form method=post><button>{button}</button></form>"#
+    );
+    eprintln!("Open {url} on this computer within ten minutes.");
+    let _ = Command::new(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    })
+    .arg(&url)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn();
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(600);
+    while std::time::Instant::now() < until {
+        let Some(r) = server.recv_timeout(std::time::Duration::from_secs(1))? else {
+            continue;
+        };
+        let matches = |k: &'static str, v: &str| {
+            r.headers()
+                .iter()
+                .any(|h| h.field.equiv(k) && h.value.as_str() == v)
+        };
+        if r.url() == path && matches("Host", &host) {
+            if r.method().as_str() == "POST" && matches("Origin", &format!("http://{host}")) {
+                r.respond(Response::from_string(
+                    "Confirmed. Follow progress in your terminal.",
+                ))?;
+                return Ok(());
+            }
+            if r.method().as_str() == "GET" {
+                let mut res = Response::from_string(html.clone());
+                for (k, v) in [
+                    ("Content-Type", "text/html; charset=utf-8"),
+                    ("Referrer-Policy", "no-referrer"),
+                    ("Cache-Control", "no-store"),
+                    (
+                        "Content-Security-Policy",
+                        "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; form-action 'self'",
+                    ),
+                ] {
+                    res.add_header(Header::from_bytes(k, v).unwrap());
+                }
+                r.respond(res)?;
+                continue;
+            }
+        }
+        r.respond(Response::empty(403))?;
+    }
+    bail!("approval expired")
+}

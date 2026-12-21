@@ -1,0 +1,21 @@
+[package]
+name = "charter-bootstrap"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+clap.workspace = true
+tiny_http.workspace = true
+reqwest.workspace = true
+charter-core = { path = "../core" }
+charter-runtime = { path = "../runtime" }
+charter-server = { path = "../server" }
+age = { version = "0.11", default-features = false }
+base64 = "0.22"
+url = "2"
+tempfile = "3"

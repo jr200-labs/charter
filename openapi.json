@@ -288,10 +288,10 @@
         }
       }
     },
-    "/v1/bundle": {
+    "/v1/connect": {
       "post": {
-        "operationId": "bundle",
-        "summary": "Download base64-encoded age ciphertext",
+        "operationId": "connect",
+        "summary": "Verify the declared installations and schedule a scan",
         "security": [
           {
             "registration": []

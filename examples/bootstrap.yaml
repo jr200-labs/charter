@@ -1,0 +1,21 @@
+version: 1
+repository: example/operations
+branch: main
+context: example
+policy: examples/apps.yaml
+# Replace this disposable public key before use.
+recovery_recipient: age1v9f8f5sjgys43zyh8sskj4f002d24932rsz9trm52hhx7c5k4clqflyepg
+registry:
+  namespace: credentials
+  service: registry
+  port: 9999
+  audience: registry
+  account: installer
+  identity_secret: registry-identity
+secrets:
+  - namespace: operations
+    name: charter-credentials
+    fields: [read, approval, registration, webhook, recipient]
+readiness:
+  - {namespace: operations, deployment: governor}
+audit: {namespace: operations, deployment: governor}

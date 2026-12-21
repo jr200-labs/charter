@@ -119,6 +119,13 @@ impl Store {
         ensure!(self.0.execute("UPDATE registrations SET bundle=? WHERE name=? AND state IS NULL AND bundle IS NULL",params![bundle,name])?==1,"registration conflict");
         Ok(())
     }
+    pub fn delivered(&self, name: &str) -> Result<()> {
+        self.0.execute(
+            "DELETE FROM registrations WHERE name=? AND bundle IS NOT NULL",
+            [name],
+        )?;
+        Ok(())
+    }
     pub fn bundle(&self, name: &str) -> Result<Vec<u8>> {
         Ok(self.0.query_row(
             "SELECT bundle FROM registrations WHERE name=? AND bundle IS NOT NULL",
@@ -143,4 +150,6 @@ fn registration_claims_expire_and_cannot_be_replayed() {
     s.save_bundle("example", b"encrypted").unwrap();
     assert!(s.save_bundle("example", b"other").is_err());
     assert_eq!(s.bundle("example").unwrap(), b"encrypted");
+    s.delivered("example").unwrap();
+    assert!(s.bundle("example").is_err());
 }

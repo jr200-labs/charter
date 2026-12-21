@@ -1,7 +1,7 @@
 //! One-time, loopback-only manifest registration for the first installation.
 use super::*;
 use charter_runtime::apps;
-use std::{io::Write, path::Path};
+
 pub fn callback(query: &str) -> Result<(String, String)> {
     let mut code = None;
     let mut state = None;
@@ -17,7 +17,12 @@ pub fn callback(query: &str) -> Result<(String, String)> {
         code.context("missing code")?,
     ))
 }
-pub fn start(p: &Policy, name: &str, recipient: &str, output: &Path) -> Result<Value> {
+pub fn start(
+    p: &Policy,
+    name: &str,
+    recipient: &str,
+    save: impl FnOnce(&[u8]) -> Result<()>,
+) -> Result<()> {
     let a = p.applications.get(name).context("unknown application")?;
     let key = apps::recipient(recipient)?;
     let server = Server::http("127.0.0.1:0").map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -35,56 +40,52 @@ pub fn start(p: &Policy, name: &str, recipient: &str, output: &Path) -> Result<V
         form["action"].as_str().unwrap(),
         a.owner
     );
-    ensure!(!output.exists(), "choose a new output path");
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)?;
+    let _ = std::process::Command::new(if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    })
+    .arg(format!("http://{host}{entry}"))
+    .stdout(std::process::Stdio::null())
+    .stderr(std::process::Stdio::null())
+    .spawn();
     eprintln!("Open http://{host}{entry} within ten minutes to confirm registration.");
     let deadline = now() + 600;
-    let result = (|| -> Result<Value> {
-        while now() < deadline {
-            let Some(r) = server.recv_timeout(Duration::from_secs(1))? else {
-                continue;
-            };
-            if r.method().as_str() == "GET" && header(&r, "Host") == host {
-                if r.url() == entry {
-                    r.respond(
-                        Response::from_string(html.clone())
-                            .with_header(
-                                Header::from_bytes("Content-Type", "text/html; charset=utf-8")
-                                    .unwrap(),
-                            )
-                            .with_header(
-                                Header::from_bytes("Referrer-Policy", "no-referrer").unwrap(),
-                            ),
-                    )?;
-                    continue;
-                }
-                if let Some(q) = r.url().strip_prefix("/callback?")
-                    && let Ok((s, code)) = callback(q)
-                    && s == state
-                {
-                    let encrypted = apps::convert(a, name, &code, &key)?;
-                    file.write_all(&encrypted)?;
-                    file.sync_all()?;
-                    let link = a.install_url(name);
-                    let _=r.respond(Response::from_string(format!("Registration saved. Install the app in each configured organisation at {link}")));
-                    return Ok(
-                        json!({"application":name,"bundle":output,"install_url":link,"organisations":a.installations.keys().collect::<Vec<_>>()}),
-                    );
-                }
-            }
-            let _ = r.respond(Response::empty(403));
-        }
-        anyhow::bail!("registration expired")
-    })();
-    if result.is_err() && file.metadata()?.len() == 0 {
-        let _ = fs::remove_file(output);
-    }
-    result
-}
 
+    while now() < deadline {
+        let Some(r) = server.recv_timeout(Duration::from_secs(1))? else {
+            continue;
+        };
+        if r.method().as_str() == "GET" && header(&r, "Host") == host {
+            if r.url() == entry {
+                r.respond(
+                    Response::from_string(html.clone())
+                        .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+                        .with_header(Header::from_bytes("X-Frame-Options", "DENY").unwrap())
+                        .with_header(
+                            Header::from_bytes("Content-Type", "text/html; charset=utf-8").unwrap(),
+                        )
+                        .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap()),
+                )?;
+                continue;
+            }
+            if let Some(q) = r.url().strip_prefix("/callback?")
+                && let Ok((s, code)) = callback(q)
+                && s == state
+            {
+                let encrypted = apps::convert(a, name, &code, &key)?;
+                save(&encrypted)?;
+                let link = a.install_url(name);
+                let _ = r.respond(Response::from_string(format!(
+                    "Registration saved. Install the app in each configured organisation at {link}"
+                )));
+                return Ok(());
+            }
+        }
+        let _ = r.respond(Response::empty(403));
+    }
+    anyhow::bail!("registration expired")
+}
 #[test]
 fn reject_ambiguous_callback() {
     assert!(callback("code=a&state=b&code=c").is_err());

@@ -1,0 +1,541 @@
+//! Local setup coordinates existing tools. Declarative inputs never supply commands.
+mod cluster;
+mod git;
+mod wizard;
+use age::{secrecy::ExposeSecret, x25519::Identity};
+use anyhow::{Context, Result, bail, ensure};
+use base64::{Engine, engine::general_purpose::STANDARD};
+use charter_core::{Policy, apps::slug, hash};
+use charter_runtime::apps;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+#[derive(clap::Args)]
+pub struct Args {
+    #[command(subcommand)]
+    action: Action,
+    /// Read the definition directly from an owner/repository on GitHub.
+    #[arg(long, global = true)]
+    repo: Option<String>,
+    #[arg(long, global = true, default_value = "bootstrap/charter.yaml")]
+    config: PathBuf,
+    #[arg(long, global = true)]
+    context: Option<String>,
+    /// Offline recovery identity. Defaults to SOPS_AGE_KEY_FILE.
+    #[arg(long, global = true)]
+    identity: Option<PathBuf>,
+    #[arg(long, global = true)]
+    archive: Option<PathBuf>,
+    #[arg(long, global = true)]
+    non_interactive: bool,
+    /// Approve the displayed plan without opening the local confirmation page.
+    #[arg(long, global = true)]
+    yes: bool,
+    #[arg(long, global = true, default_value = "json")]
+    output: Output,
+}
+#[derive(Clone, clap::ValueEnum)]
+enum Output {
+    Json,
+}
+#[derive(clap::Subcommand, PartialEq)]
+enum Action {
+    /// Set up the environment or resume an interrupted installation.
+    Init,
+    /// Inspect the cluster and declared installation without making changes.
+    Status,
+    /// Show the targets and requested permissions before installation.
+    Plan,
+    /// Recreate missing resources from the current cluster's archive.
+    Repair,
+    /// Recover an installation on a replacement cluster.
+    Restore,
+    /// Refresh encrypted registrations in the recovery archive.
+    Backup,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    version: u8,
+    repository: String,
+    branch: String,
+    context: String,
+    policy: String,
+    #[serde(default)]
+    inventory: Option<Inventory>,
+    recovery_recipient: String,
+    registry: Registry,
+    #[serde(default)]
+    flux: Option<Flux>,
+    secrets: Vec<Destination>,
+    #[serde(default)]
+    readiness: Vec<Target>,
+    #[serde(default)]
+    handover: Option<String>,
+    audit: Option<Target>,
+    #[serde(default)]
+    managed_apps: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Inventory {
+    org: String,
+    path: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registry {
+    namespace: String,
+    service: String,
+    port: u16,
+    audience: String,
+    account: String,
+    identity_secret: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Destination {
+    namespace: String,
+    name: String,
+    fields: Vec<String>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Target {
+    namespace: String,
+    deployment: String,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Flux {
+    domain: String,
+    resources: Vec<String>,
+}
+fn safe_path(path: &str) -> bool {
+    !path.is_empty()
+        && path
+            .split('/')
+            .all(|part| charter_core::valid(part) && !part.starts_with('-'))
+}
+fn repository(repo: &str) -> bool {
+    repo.split('/').count() == 2 && safe_path(repo)
+}
+impl Config {
+    fn validate(&self) -> Result<()> {
+        ensure!(
+            self.version == 1
+                && repository(&self.repository)
+                && safe_path(&self.policy)
+                && safe_path(&self.branch)
+                && !self.context.is_empty()
+                && !self.context.starts_with('-'),
+            "invalid bootstrap target"
+        );
+        apps::recipient(&self.recovery_recipient)?;
+        let r = &self.registry;
+        ensure!(
+            r.port > 0
+                && slug(&r.audience)
+                && [&r.namespace, &r.service, &r.account, &r.identity_secret]
+                    .into_iter()
+                    .all(|v| slug(v)),
+            "invalid registry"
+        );
+        for d in &self.secrets {
+            ensure!(
+                slug(&d.namespace)
+                    && slug(&d.name)
+                    && !d.fields.is_empty()
+                    && d.fields.iter().all(|v| matches!(
+                        v.as_str(),
+                        "read" | "registration" | "approval" | "webhook" | "recipient"
+                    )),
+                "invalid credential destination"
+            );
+        }
+        for t in self.readiness.iter().chain(&self.audit) {
+            ensure!(
+                slug(&t.namespace) && slug(&t.deployment),
+                "invalid deployment"
+            )
+        }
+        if let Some(f) = &self.flux {
+            ensure!(
+                !f.resources.is_empty()
+                    && f.resources.iter().all(|s| safe_path(s))
+                    && f.domain.split('.').all(slug),
+                "invalid Flux inputs"
+            )
+        }
+        if let Some(i) = &self.inventory {
+            ensure!(
+                slug(&i.org) && safe_path(&i.path) && i.path != self.policy,
+                "invalid inventory"
+            )
+        }
+        if let Some(url) = &self.handover {
+            ensure!(
+                url::Url::parse(url)?.scheme() == "https",
+                "handover requires HTTPS"
+            )
+        }
+        Ok(())
+    }
+}
+fn command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+    let mut child = Command::new(program)
+        .args(args)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .with_context(|| format!("install {program}"))?;
+    if let Some(data) = input {
+        child.stdin.take().unwrap().write_all(data)?
+    }
+    let result = child.wait_with_output()?;
+    ensure!(
+        result.status.success(),
+        "{program} {} failed. Check access and prerequisites",
+        args.first().unwrap_or(&"")
+    );
+    Ok(result.stdout)
+}
+#[derive(Serialize, Deserialize)]
+struct Recovery {
+    target: String,
+    cluster_uid: String,
+    identity: String,
+    read: String,
+    approval: String,
+    registration: String,
+    #[serde(default)]
+    bundles: std::collections::BTreeMap<String, String>,
+}
+impl Recovery {
+    fn new(target: String) -> Result<Self> {
+        Ok(Self {
+            target,
+            cluster_uid: String::new(),
+            identity: Identity::generate().to_string().expose_secret().to_owned(),
+            read: apps::nonce()?,
+            approval: apps::nonce()?,
+            registration: apps::nonce()?,
+            bundles: Default::default(),
+        })
+    }
+    fn key(&self) -> Result<Identity> {
+        identity(&self.identity)
+    }
+    fn save(&self, path: &Path, recipient: &str) -> Result<()> {
+        let encrypted = age::encrypt(&apps::recipient(recipient)?, &serde_json::to_vec(self)?)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+        temp.write_all(&encrypted)?;
+        temp.as_file().sync_all()?;
+        temp.persist(path)?;
+        Ok(())
+    }
+    fn read(path: &Path, key: &Identity, target: &str) -> Result<Self> {
+        let v: Self = serde_json::from_slice(&age::decrypt(key, &fs::read(path)?)?)?;
+        ensure!(v.target == target, "archive belongs to a different target");
+        Ok(v)
+    }
+}
+fn identity(text: &str) -> Result<Identity> {
+    ensure!(
+        text.lines()
+            .filter(|s| s.starts_with("AGE-SECRET-KEY-"))
+            .count()
+            == 1,
+        "supply one age identity"
+    );
+    text.lines()
+        .find(|s| s.starts_with("AGE-SECRET-KEY-"))
+        .context("missing recovery identity")?
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("invalid recovery identity"))
+}
+fn pending(reason: &str) -> Value {
+    json!({"pending":reason,"resume":"Run the same command again after completing the pending action."})
+}
+pub fn run(args: &Args) -> Result<Value> {
+    let c: Config = serde_yaml_ng::from_slice(&if let Some(repo) = &args.repo {
+        ensure!(
+            repository(repo) && safe_path(args.config.to_str().unwrap_or("")),
+            "unsafe repository or path"
+        );
+        git::read(repo, args.config.to_str().unwrap(), None)?
+    } else {
+        fs::read(&args.config)?
+    })?;
+    c.validate()?;
+    ensure!(
+        args.repo.as_ref().is_none_or(|r| *r == c.repository),
+        "repository mismatch"
+    );
+    ensure!(
+        args.context.as_ref().is_none_or(|ctx| *ctx == c.context),
+        "cluster context mismatch"
+    );
+    let revision = git::revision(&c)?;
+    let raw = git::read(&c.repository, &c.policy, Some(&revision))?;
+    let policy = Policy::parse(&raw)?;
+    let name = policy
+        .controller_app
+        .as_deref()
+        .context("controller_app required")?;
+    let app = &policy.applications[name];
+    ensure!(
+        app.webhook.is_some()
+            || !c
+                .secrets
+                .iter()
+                .any(|d| d.fields.iter().any(|f| f == "webhook")),
+        "webhook destination without a webhook"
+    );
+    let target = hash(&(&c.repository, &c.branch, &c.context, name, &app.owner));
+    let archive = args.archive.clone().unwrap_or(
+        PathBuf::from(std::env::var("HOME")?).join(format!("charter-{}.age", &target[..16])),
+    );
+    let cluster = cluster::Cluster(&c);
+    let state = cluster.inspect()?;
+    let uid = state["uid"].as_str().context("missing cluster UID")?;
+    for other in &c.managed_apps {
+        ensure!(
+            policy.applications.get(other).is_some_and(|a| !a.external),
+            "unknown managed app"
+        );
+    }
+    let plan = json!({"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":c.managed_apps,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
+    if matches!(args.action, Action::Plan | Action::Status) {
+        return Ok(plan);
+    }
+    if args.non_interactive && !args.yes {
+        return Ok(pending("Review bootstrap plan and pass --yes to approve"));
+    }
+    if args.yes {
+        ensure!(args.context.is_some(), "--yes requires --context")
+    } else {
+        wizard::confirm(&plan)?
+    }
+    let file = args
+        .identity
+        .clone()
+        .or_else(|| std::env::var_os("SOPS_AGE_KEY_FILE").map(PathBuf::from))
+        .context("provide --identity or SOPS_AGE_KEY_FILE")?;
+    let recovery_key = identity(&fs::read_to_string(&file)?)?;
+    ensure!(
+        recovery_key.to_public().to_string() == c.recovery_recipient,
+        "recovery recipient mismatch"
+    );
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(archive.with_added_extension("lock"))?;
+    lock.try_lock().context("another setup is in progress")?;
+    ensure!(
+        git::revision(&c)? == revision,
+        "the reviewed branch changed, rerun setup"
+    );
+    let mut recovery = if archive.try_exists()? {
+        Recovery::read(&archive, &recovery_key, &target)?
+    } else {
+        ensure!(
+            args.action == Action::Init && app.app_id.is_none() && state["identity"] == false,
+            "supply the existing recovery archive"
+        );
+        let mut generated = Recovery::new(target)?;
+        generated.cluster_uid = uid.into();
+        generated.save(&archive, &c.recovery_recipient)?;
+        generated
+    };
+    ensure!(
+        args.action == Action::Restore || recovery.cluster_uid == uid,
+        "cluster changed, review the target and use restore"
+    );
+    let key = recovery.key()?;
+    if args.action != Action::Backup {
+        cluster.foundation(&file, &revision)?;
+        cluster.identity(&recovery.identity)?;
+    }
+    let client = cluster.connect()?;
+    if args.action == Action::Backup {
+        for slug in std::iter::once(name).chain(c.managed_apps.iter().map(String::as_str)) {
+            let status = client.call(slug, json!({"action":"status"}))?;
+            if status["registered"] == true {
+                let backup = client.call(slug, json!({"action":"backup"}))?;
+                let encoded = backup["bundle"].as_str().context("missing backup")?;
+                let data: Value =
+                    serde_json::from_slice(&age::decrypt(&key, &STANDARD.decode(encoded)?)?)?;
+                ensure!(
+                    data["slug"] == slug
+                        && data["id"] == status["app_id"]
+                        && data["owner"] == policy.applications[slug].owner,
+                    "inconsistent backup"
+                );
+                recovery.bundles.insert(slug.to_owned(), encoded.into());
+            } else {
+                ensure!(slug != name, "controller unavailable");
+                recovery.bundles.remove(slug);
+            }
+        }
+        recovery.save(&archive, &c.recovery_recipient)?;
+        return Ok(
+            json!({"archive":archive,"applications":recovery.bundles.keys().collect::<Vec<_>>()}),
+        );
+    }
+    let status = client.call(name, json!({"action":"status"}))?;
+    ensure!(status["revoked"] != true, "registration revoked");
+    if !recovery.bundles.contains_key(name) {
+        if status["registered"] == true {
+            let backup = client.call(name, json!({"action":"backup"}))?;
+            recovery.bundles.insert(
+                name.into(),
+                backup["bundle"].as_str().context("missing backup")?.into(),
+            );
+        } else {
+            ensure!(
+                app.app_id.is_none() && args.action == Action::Init,
+                "restore the existing registration from backup"
+            );
+            if args.non_interactive {
+                return Ok(pending(
+                    "GitHub registration requires an interactive session",
+                ));
+            }
+            charter_server::bootstrap::start(
+                &policy,
+                name,
+                &key.to_public().to_string(),
+                |encrypted| {
+                    recovery
+                        .bundles
+                        .insert(name.into(), STANDARD.encode(encrypted));
+                    recovery.save(&archive, &c.recovery_recipient)
+                },
+            )?;
+        }
+        recovery.save(&archive, &c.recovery_recipient)?;
+    }
+    let sealed = STANDARD.decode(&recovery.bundles[name])?;
+    if args.action == Action::Restore {
+        for (other, bundle) in &recovery.bundles {
+            if other != name && c.managed_apps.contains(other) {
+                client.call(other, json!({"action":"register","bundle":bundle}))?;
+            }
+        }
+    }
+    // A newly created volume projection can take a short while to appear.
+    let mut registration = client.call(name, apps::register(&sealed));
+    if state["identity"] == false {
+        for _ in 0..24 {
+            if registration.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            registration = client.call(name, apps::register(&sealed));
+        }
+    }
+    let mut current = registration?;
+    if status["registered"] == true {
+        current = client.call(name, json!({"action":"refresh"}))?;
+    }
+    let missing = |v: &Value| {
+        app.installations
+            .keys()
+            .filter(|org| !v["installations"][*org].is_u64())
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    if !missing(&current).is_empty() {
+        current = client.call(name, json!({"action":"refresh"}))?;
+    }
+    while !missing(&current).is_empty() {
+        let link = app.install_url(name);
+        if args.non_interactive {
+            return Ok(
+                json!({"pending":"installation","organisations":missing(&current),"url":link}),
+            );
+        }
+        wizard::install(&missing(&current), &link)?;
+        current = client.call(name, json!({"action":"refresh"}))?;
+    }
+    let report = apps::verify_installations(app, name, &sealed, &recovery.identity)?;
+    ensure!(
+        report["app_id"] == current["app_id"],
+        "registry identity mismatch"
+    );
+    let webhook = if app.webhook.is_some() {
+        apps::webhook(&sealed, &key)?
+    } else {
+        String::new()
+    };
+    cluster.credentials(&recovery, &webhook)?;
+    if app.app_id.is_none()
+        || app
+            .installations
+            .values()
+            .any(|i| i.installation_id.is_none())
+    {
+        let url = git::propose(&c, &revision, &raw, name, &report)?;
+        eprintln!("Review the configuration change at {url}");
+        if args.non_interactive || !git::wait(&c, name, &report)? {
+            return Ok(json!({"pending":"merge","url":url}));
+        }
+    }
+    drop(client);
+    cluster.ready(&policy)?;
+    if args.action == Action::Restore {
+        recovery.cluster_uid = uid.into();
+        recovery.save(&archive, &c.recovery_recipient)?;
+    }
+    Ok(json!({"status":"ready","application":name,"archive":archive,"handover":c.handover}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn archive_is_encrypted_and_target_bound() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("backup.age");
+        let key = Identity::generate();
+        let mut state = Recovery::new("site".into()).unwrap();
+        state.bundles.insert("demo".into(), "sealed".into());
+        state.save(&file, &key.to_public().to_string()).unwrap();
+        assert!(!String::from_utf8_lossy(&fs::read(&file).unwrap()).contains(&state.identity));
+        assert!(Recovery::read(&file, &key, "other").is_err());
+        assert!(Recovery::read(&file, &Identity::generate(), "site").is_err());
+        let restored = Recovery::read(&file, &key, "site").unwrap();
+        assert_eq!(restored.registration, state.registration);
+        assert_eq!(restored.bundles, state.bundles);
+    }
+    #[test]
+    fn reject_unsafe_inputs() {
+        let sample = include_str!("../../../examples/bootstrap.yaml");
+        let mut c: Config = serde_yaml_ng::from_str(sample).unwrap();
+        c.validate().unwrap();
+        assert!(serde_yaml_ng::from_str::<Config>(&format!("{sample}\nrun: shell")).is_err());
+        for path in ["../policy", "/root", "-x", "a//b", "a?ref=something"] {
+            assert!(!safe_path(path));
+        }
+        c.secrets[0].fields.push("identity".into());
+        assert!(c.validate().is_err());
+    }
+}
