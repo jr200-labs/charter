@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.2](https://github.com/jr200-labs/charter/compare/charter-v0.2.1...charter-v0.2.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* preserve the browser origin for local setup approvals ([1b99fca](https://github.com/jr200-labs/charter/commit/1b99fca9407c2eeb55f8af0d486c4505a73b890f))
+* preserve the browser origin for local setup approvals ([1c64bf4](https://github.com/jr200-labs/charter/commit/1c64bf4d3b06299cf4c3de1edb1522fc095aa3e8))
+
 ## [0.2.1](https://github.com/jr200-labs/charter/compare/charter-v0.2.0...charter-v0.2.1) (2026-12-21)
 
 
