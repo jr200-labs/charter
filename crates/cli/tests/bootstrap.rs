@@ -67,5 +67,20 @@ fn review_and_resume_without_mutating_the_cluster() {
     }
     assert!(!run("init", "wrong").status.success());
     assert_eq!(run("init", "example").status.code(), Some(3));
-    assert_eq!(fs::read_dir(root).unwrap().count(), 4);
+    let audits = fs::read_dir(root.join(".charter/audit")).unwrap();
+    let mut outcomes = Vec::new();
+    for audit in audits {
+        let path = audit.unwrap().path();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        let log = fs::read_to_string(path.join("events.jsonl")).unwrap();
+        assert!(!log.contains("example-governor"));
+        assert!(!log.contains("test-cluster"));
+        let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        outcomes.push(last["outcome"].as_str().unwrap().to_owned());
+        assert!(path.join("metrics.prom").exists());
+    }
+    outcomes.sort();
+    assert_eq!(outcomes, ["error", "pending", "success", "success"]);
+    // Only the audit directory was added. No recovery files or locks.
+    assert_eq!(fs::read_dir(root).unwrap().count(), 5);
 }

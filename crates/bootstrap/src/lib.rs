@@ -1,5 +1,7 @@
 //! Local setup coordinates existing tools. Declarative inputs never supply commands.
+mod audit;
 mod cluster;
+use std::time::Instant;
 mod git;
 mod wizard;
 use age::{
@@ -283,7 +285,40 @@ fn recovery_identity(text: &str, recipient: &str) -> Result<Identity> {
 fn pending(reason: &str) -> Value {
     json!({"pending":reason,"resume":"Run the same command again after completing the pending action."})
 }
+fn check_variables(
+    audit: &mut audit::Audit,
+    name: &str,
+    access: &str,
+    fetch: impl FnOnce() -> Result<&'static str>,
+) -> Result<Option<String>> {
+    let start = Instant::now();
+    let observed = fetch();
+    let outcome = match &observed {
+        Err(_) => "error",
+        Ok(level) if *level == access => "matched",
+        Ok("No access") => "missing",
+        Ok("Read-only") => "read",
+        Ok(_) => "write",
+    };
+    audit.record("variables", outcome, start)?;
+    let actual = observed?;
+    eprintln!("GitHub reports Variables = {actual}. Required = {access}.");
+    Ok((actual != access).then(|| {
+        format!(
+            "GitHub reports {actual} for {name}. Save {access} in GitHub, then check again here."
+        )
+    }))
+}
+
 pub fn run(args: &Args) -> Result<Value> {
+    let mut audit = audit::Audit::open(Path::new(&std::env::var("HOME")?))?;
+    audit.record("bootstrap", "started", Instant::now())?;
+    let result = execute(args, &mut audit);
+    audit.finish(&result)?;
+    result
+}
+
+fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     let c: Config = serde_yaml_ng::from_slice(&if let Some(repo) = &args.repo {
         ensure!(
             repository(repo) && safe_path(args.config.to_str().unwrap_or("")),
@@ -319,11 +354,12 @@ pub fn run(args: &Args) -> Result<Value> {
         "webhook destination without a webhook"
     );
     let target = hash(&(&c.repository, &c.branch, &c.context, name, &app.owner));
+    audit.target(&target);
     let archive = args.archive.clone().unwrap_or(
         PathBuf::from(std::env::var("HOME")?).join(format!("charter-{}.age", &target[..16])),
     );
     let cluster = cluster::Cluster(&c);
-    let state = cluster.inspect()?;
+    let state = audit.measure("cluster_inspect", || cluster.inspect())?;
     let uid = state["uid"].as_str().context("missing cluster UID")?;
     for other in &c.managed_apps {
         ensure!(
@@ -338,11 +374,17 @@ pub fn run(args: &Args) -> Result<Value> {
     if args.non_interactive && !args.yes {
         return Ok(pending("Review bootstrap plan and pass --yes to approve"));
     }
+    let approval = Instant::now();
     if args.yes {
         ensure!(args.context.is_some(), "--yes requires --context")
     } else {
-        wizard::confirm(&plan)?
+        audit.measure("review", || wizard::confirm(&plan))?
     }
+    audit.record(
+        "approval",
+        if args.yes { "command_line" } else { "browser" },
+        approval,
+    )?;
     eprintln!("Checking the recovery key and repository revision…");
     let file = args
         .identity
@@ -384,12 +426,14 @@ pub fn run(args: &Args) -> Result<Value> {
         if c.flux.is_some() {
             eprintln!("Checking Flux and the repository source…");
         }
-        cluster.foundation(&recovery_key, &revision)?;
+        audit.measure("foundation", || {
+            cluster.foundation(&recovery_key, &revision)
+        })?;
         eprintln!("Checking the registry identity and service…");
-        cluster.identity(&recovery.identity)?;
+        audit.measure("registry_identity", || cluster.identity(&recovery.identity))?;
     }
     eprintln!("Connecting to the credential registry…");
-    let client = cluster.connect()?;
+    let client = audit.measure("registry_connect", || cluster.connect())?;
     if args.action == Action::Backup {
         for slug in std::iter::once(name).chain(c.managed_apps.iter().map(String::as_str)) {
             let status = client.call(slug, json!({"action":"status"}))?;
@@ -416,7 +460,9 @@ pub fn run(args: &Args) -> Result<Value> {
         );
     }
     eprintln!("Checking for an existing GitHub App registration…");
-    let status = client.call(name, json!({"action":"status"}))?;
+    let status = audit.measure("registry_status", || {
+        client.call(name, json!({"action":"status"}))
+    })?;
     ensure!(status["revoked"] != true, "registration revoked");
     if !recovery.bundles.contains_key(name) {
         if status["registered"] == true {
@@ -436,29 +482,36 @@ pub fn run(args: &Args) -> Result<Value> {
                 ));
             }
             eprintln!("Opening the GitHub App registration form…");
-            charter_server::bootstrap::start(
-                &policy,
-                name,
-                &key.to_public().to_string(),
-                |encrypted| {
-                    recovery
-                        .bundles
-                        .insert(name.into(), STANDARD.encode(encrypted));
-                    recovery.save(&archive, &c.recovery_recipient)
-                },
-            )?;
+            audit.measure("github_registration", || {
+                charter_server::bootstrap::start(
+                    &policy,
+                    name,
+                    &key.to_public().to_string(),
+                    |encrypted| {
+                        recovery
+                            .bundles
+                            .insert(name.into(), STANDARD.encode(encrypted));
+                        recovery.save(&archive, &c.recovery_recipient)
+                    },
+                )
+            })?;
         }
         recovery.save(&archive, &c.recovery_recipient)?;
     }
     let sealed = STANDARD.decode(&recovery.bundles[name])?;
     if let Some((url, access)) = app.variables_step(name) {
         eprintln!("Checking the GitHub App's Variables permission…");
-        while !apps::variables_ready(app, name, &sealed, &recovery.identity)? {
+        let mut check = || {
+            check_variables(audit, name, access, || {
+                apps::variables_access(app, name, &sealed, &recovery.identity)
+            })
+        };
+        if check()?.is_some() {
             eprintln!("Set Repository permissions → Variables to {access} and save at {url}");
             if args.non_interactive {
                 return Ok(json!({"pending":"variables","url":url,"access":access}));
             }
-            wizard::variables(&url, access)?;
+            wizard::variables(&url, access, check)?;
         }
     }
     if args.action == Action::Restore {
@@ -470,7 +523,12 @@ pub fn run(args: &Args) -> Result<Value> {
     }
     // A newly created volume projection can take a short while to appear.
     eprintln!("Verifying the app with the registry…");
-    let mut registration = client.call(name, apps::register(&sealed));
+    let mut register = || {
+        audit.measure("registry_register", || {
+            client.call(name, apps::register(&sealed))
+        })
+    };
+    let mut registration = register();
     if state["identity"] == false {
         for _ in 0..24 {
             if registration.is_ok() {
@@ -478,7 +536,7 @@ pub fn run(args: &Args) -> Result<Value> {
             }
             eprintln!("Registry not ready. Retrying in five seconds…");
             std::thread::sleep(std::time::Duration::from_secs(5));
-            registration = client.call(name, apps::register(&sealed));
+            registration = register();
         }
     }
     let mut current = registration?;
@@ -495,18 +553,31 @@ pub fn run(args: &Args) -> Result<Value> {
     if !missing(&current).is_empty() {
         current = client.call(name, json!({"action":"refresh"}))?;
     }
-    while !missing(&current).is_empty() {
+    if !missing(&current).is_empty() {
         let link = app.install_url(name);
         if args.non_interactive {
             return Ok(
                 json!({"pending":"installation","organisations":missing(&current),"url":link}),
             );
         }
-        wizard::install(&missing(&current), &link)?;
-        current = client.call(name, json!({"action":"refresh"}))?;
+        wizard::install(&missing(&current), &link, || {
+            let start = Instant::now();
+            let refreshed = client.call(name, json!({"action":"refresh"}));
+            let status = match &refreshed {
+                Err(_) => "error",
+                Ok(v) if missing(v).is_empty() => "matched",
+                Ok(_) => "pending",
+            };
+            audit.record("installations", status, start)?;
+            current = refreshed?;
+            let remaining = missing(&current);
+            Ok((!remaining.is_empty()).then(||format!("Still waiting for installation in {}. Complete installation there and check again.", remaining.join(", "))))
+        })?;
     }
     eprintln!("Verifying installations with GitHub…");
-    let report = apps::verify_installations(app, name, &sealed, &recovery.identity)?;
+    let report = audit.measure("verify_installations", || {
+        apps::verify_installations(app, name, &sealed, &recovery.identity)
+    })?;
     ensure!(
         report["app_id"] == current["app_id"],
         "registry identity mismatch"
@@ -517,7 +588,7 @@ pub fn run(args: &Args) -> Result<Value> {
         String::new()
     };
     eprintln!("Checking service credentials…");
-    cluster.credentials(&recovery, &webhook)?;
+    audit.measure("credentials", || cluster.credentials(&recovery, &webhook))?;
     if app.app_id.is_none()
         || app
             .installations
@@ -533,7 +604,7 @@ pub fn run(args: &Args) -> Result<Value> {
     }
     drop(client);
     eprintln!("Waiting for services and scans…");
-    cluster.ready(&policy)?;
+    audit.measure("readiness", || cluster.ready(&policy))?;
     if args.action == Action::Restore {
         recovery.cluster_uid = uid.into();
         recovery.save(&archive, &c.recovery_recipient)?;
