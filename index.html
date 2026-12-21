@@ -2,7 +2,7 @@
 <html xmlns="http://www.w3.org/1999/xhtml" lang="en" xml:lang="en"><head>
 
 <meta charset="utf-8">
-<meta name="generator" content="quarto-1.11.9">
+<meta name="generator" content="quarto-1.11.10">
 
 <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
 
@@ -78,10 +78,10 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <script src="site_libs/quarto-html/tippy.umd.min.js"></script>
 <script src="site_libs/quarto-html/anchor.min.js"></script>
 <link href="site_libs/quarto-html/tippy.css" rel="stylesheet">
-<link href="site_libs/quarto-html/quarto-syntax-highlighting-63b5708e65d6cd79cd7618c58d0c21e7.css" rel="stylesheet" id="quarto-text-highlighting-styles">
+<link href="site_libs/quarto-html/quarto-syntax-highlighting-c93025ad43199b37c97217bfed81a3d5.css" rel="stylesheet" id="quarto-text-highlighting-styles">
 <script src="site_libs/bootstrap/bootstrap.min.js"></script>
 <link href="site_libs/bootstrap/bootstrap-icons.css" rel="stylesheet">
-<link href="site_libs/bootstrap/bootstrap-564dc524ab3cb7df09cf0dfcbec49bb2.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
+<link href="site_libs/bootstrap/bootstrap-b9721df53e3126dcaf6d7c6b2a286f7d.min.css" rel="stylesheet" append-hash="true" id="quarto-bootstrap" data-mode="light">
 <script id="quarto-search-options" type="application/json">{
   "location": "navbar",
   "copy-button": false,
@@ -193,7 +193,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <h3 class="anchored" data-anchor-id="start-from-your-computer">Start from your computer</h3>
 <p>Download the Charter binary for your computer from the release and check its SHA-256 file. Install the GitHub CLI and kubectl. Sign in with <code>gh auth login</code>. You need access to the settings repository, permission to create its review branch, and an account that can approve the GitHub App. Verify your Kubernetes context first. Setup needs permission to inspect workloads, manage the listed secrets, request a short-lived installer token and forward the registry port.</p>
 <p>Copy the <a href="https://github.com/jr200-labs/charter/blob/master/examples/bootstrap.yaml">setup file</a> to <code>bootstrap/charter.yaml</code> in your settings repository. Set the repository, branch, context, policy path, registry, destinations and recovery public key. Keep the corresponding age identity outside Git. The file can contain several age keys. Charter selects the X25519 key matching the configured recovery_recipient. Only that key is copied when creating a missing Flux decryption secret. Check the approved changes on the default branch before using remote setup.</p>
-<p>After you approve setup, follow the checks in your terminal. Charter opens a second page if you need to create a GitHub App. If your policy requests repository variables, Charter leaves that permission out of the creation form. Before installing, follow the link to <strong>Permissions &amp; events</strong>, set <strong>Repository permissions → Variables</strong> to the level shown and save. Return to setup and select <strong>Check permission</strong>. If interrupted, rerun setup with the same recovery archive to reuse the saved registration.</p>
+<p>After you approve setup, follow the checks in your terminal. Charter opens a second page if you need to create a GitHub App. If your policy requests repository variables, Charter leaves that permission out of the creation form. Before installing, follow the link to <strong>Permissions &amp; events</strong>, set <strong>Repository permissions → Variables</strong> to the level shown and save. Return to setup and select <strong>Check permission</strong>. If GitHub reports a different level, the same tab shows the current setting. Check that you edited the named app and saved the change. The check cannot grant access. If interrupted, rerun setup with the same recovery archive to reuse the saved registration.</p>
 <p>The registry must support the encrypted registration API. Configure the installer account as administrator, declare the controller owner, permissions, events and installations, and grant the hosted service access to the token alias <code>charter-ORG</code> for each organisation. Mount the registry identity secret’s <code>identity</code> field as a file in the broker. Keep the installer account out of pods. Set the chart’s broker address and audience. The dashboard needs read and registration credentials. Give the approval credential only to the service responsible for reviewing changes.</p>
 <div class="code-copy-outer-scaffold"><div class="sourceCode" id="cb1"><pre class="sourceCode sh code-with-copy"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="bu">export</span> <span class="va">SOPS_AGE_KEY_FILE</span><span class="op">=</span><span class="st">"</span><span class="va">$HOME</span><span class="st">/.config/age/operations.key"</span></span>
 <span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">charter</span> bootstrap plan <span class="at">--repo</span> example/operations</span>
@@ -225,9 +225,18 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <section id="register-from-a-dashboard" class="level3">
 <h3 class="anchored" data-anchor-id="register-from-a-dashboard">Register from a dashboard</h3>
 <p>Set the chart’s registration callback to an HTTPS address ending in <code>/registration/callback</code>. Expose that callback and the webhook only. Exclude callback query strings from logs. Declare each additional App in the policy and registry. Allow the hosted workload to register just those names. Use <code>POST /v1/register</code> with a registration credential and a JSON body containing <code>name</code>. Submit the returned form to GitHub. After installation, send the same body to <code>POST /v1/connect</code>. Charter retries any pending encrypted delivery, checks installation IDs and schedules scans. Check selected repositories on GitHub and constrain token grants to the approved list.</p>
-
-
 </section>
+</section>
+<section id="check-a-setup-run" class="level2">
+<h2 class="anchored" data-anchor-id="check-a-setup-run">Check a setup run</h2>
+<p>Setup prints the location of its local audit folder, <code>~/.charter/audit/&lt;trace-id&gt;/</code>. Each run has two files.</p>
+<ul>
+<li><code>events.jsonl</code> records the time, outcome and duration of each check. The trace ID groups the run. Each step has its own span ID and points to the setup span. A start without a final outcome can indicate an interrupted run.</li>
+<li><code>metrics.prom</code> contains Prometheus counters for attempts and elapsed seconds by step and outcome. Each file covers one run. For example, two <code>variables</code> checks with outcome <code>missing</code> mean GitHub reported no access twice.</li>
+</ul>
+<p>These files stay on the computer running setup. They omit keys, browser links and raw error messages. Keep them according to your audit retention policy. They are local diagnostic records and can be changed by the account running setup.</p>
+
+
 </section>
 
 </main> <!-- /main -->
