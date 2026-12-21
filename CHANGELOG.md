@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.4](https://github.com/jr200-labs/charter/compare/charter-v0.2.3...charter-v0.2.4) (2026-12-21)
+
+
+### Bug Fixes
+
+* defer repository variables until after GitHub App creation ([5774d80](https://github.com/jr200-labs/charter/commit/5774d807a1e8cb4c485e2a4175defb9aafed6d05))
+* defer repository variables until after GitHub App creation ([0b02249](https://github.com/jr200-labs/charter/commit/0b02249b28ce0b1fd4f76388adb5baefd3912765))
+
 ## [0.2.3](https://github.com/jr200-labs/charter/compare/charter-v0.2.2...charter-v0.2.3) (2026-12-21)
 
 
