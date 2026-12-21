@@ -1,0 +1,23 @@
+apiVersion: charter/v1
+defaults:
+  repositories:
+    allow_squash_merge: true
+    allow_merge_commit: false
+    allow_rebase_merge: false
+    delete_branch_on_merge: true
+  rulesets: [protect-default]
+organisations:
+  example:
+    scope: repository
+    automate: false
+rulesets:
+  protect-default:
+    name: protect-default
+    target: branch
+    enforcement: active
+    bypass_actors: []
+    conditions:
+      ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}
+    rules:
+      - type: deletion
+      - type: non_fast_forward

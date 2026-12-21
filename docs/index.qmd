@@ -1,0 +1,28 @@
+---
+title: Keep repositories consistent
+---
+
+## Review a change
+
+Copy the example file to `charter.yaml` and replace the organisation name.
+Choose `organisation` for rules shared across the organisation or `repository` for individual rules. With `auto`, Charter stops if GitHub does not report the plan. Existing branch names stay the same.
+
+Set `GH_TOKEN` through your secret manager. Run `charter audit example` to see the current and expected settings. Use `charter explain example api` to see where one repository's settings came from. A single repository check omits shared rule changes. Pending checks need a matching build on the default branch. Unsupported and failed checks need attention.
+
+Run `charter plan example` to save a request on this computer. Check every change and the policy file, including any rule marked by a changed hash. A hash tells you the rule changed without displaying private addresses. To apply the reviewed request within 15 minutes, run `CHARTER_ENABLE_WRITES=true charter apply example ID TICKET` with the returned values in the same directory. If the settings have changed, make a fresh plan. Run another audit afterwards.
+
+## Run regular checks
+
+Install a GitHub App for all repositories. Grant repository administration read access and checks read access. For shared rules include organisation administration read access. Grant write access only for settings managed here. A publishing policy also needs Actions variables access. Supply a rotating installation token in a file named after each organisation under `CHARTER_TOKEN_DIR`. Keep the signing key outside Charter.
+
+Set `CHARTER_READ_FILE`, `CHARTER_APPROVAL_FILE` and `CHARTER_WEBHOOK_FILE` to files containing three different random secrets of at least 32 characters. Keep approval access with the trusted reviewer. Run `charter serve` on persistent storage. Only expose the signed webhook path through HTTPS. Subscribe to repository and installation events and set each organisation's `installation_id`. The service checks on startup and hourly even when events are missed.
+
+The Helm chart expects a ConfigMap with `charter.yaml` and a Secret with `read`, `approval`, `webhook` and the organisation token files. Change `policyRevision` when replacing the policy. Back up the database with SQLite's backup command. Restore it with the service stopped and rotate approval credentials before restarting.
+
+Writes are off by default. Turn on writes only after checking the complete inventory. Setting `automate: true` additionally permits routine merge settings and new local protections. List sensitive repositories under `protected` to require review. Existing rules and shared changes always require review. No repository or ruleset is deleted.
+
+## Connect a dashboard
+
+The [API description](https://github.com/jr200-labs/charter/blob/master/openapi.json) lists the operations. Use a read credential on the dashboard server. Send an approved plan ID and ticket through a separate trusted service. Keep the approval credential out of browsers. If a request times out, check the latest run before trying again.
+
+The [policy schema](https://github.com/jr200-labs/charter/blob/master/charter.schema.json) describes the settings. A repository inherits defaults, organisation settings, its named profile and finally an unexpired exception. Times are seconds since 1 January 1970 UTC. Exceptions follow the numeric repository ID through renames. Define author email lists separately per organisation. These check commit details and cannot prove who signed in.

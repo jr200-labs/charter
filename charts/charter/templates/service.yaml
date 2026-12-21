@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.storage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  selector: {app: {{ .Release.Name }}}
+  ports:
+    - {port: 8080, name: http}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: {{ .Release.Name }}}
+  template:
+    metadata:
+      labels: {app: {{ .Release.Name }}}
+      annotations:
+        policy-revision: {{ list .Values.policyRevision .Values.organisations .Values.defaults .Values.rulesets .Values.exceptions .Values.profiles | toJson | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ .Release.Name }}
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: charter
+          image: {{ .Values.image | quote }}
+          args: ["--policy", "/policy/charter.yaml", "--db", "/data/charter.db", "serve", "--listen", "0.0.0.0:8080"]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          ports: [{containerPort: 8080}]
+          resources:
+            requests: {cpu: 50m, memory: 64Mi}
+            limits: {memory: 512Mi}
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            failureThreshold: 12
+          env:
+            - {name: CHARTER_ENABLE_WRITES, value: {{ .Values.writes | quote }}}
+            - {name: CHARTER_READ_FILE, value: /credentials/read}
+            - {name: CHARTER_APPROVAL_FILE, value: /credentials/approval}
+            - {name: CHARTER_WEBHOOK_FILE, value: /credentials/webhook}
+            {{- if .Values.broker }}
+            - {name: CHARTER_BROKER, value: {{ .Values.broker | quote }}}
+            - {name: CHARTER_IDENTITY_FILE, value: /identity/token}
+            {{- else }}
+            - {name: CHARTER_TOKEN_DIR, value: /credentials}
+            {{- end }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+            - {name: policy, mountPath: /policy, readOnly: true}
+            - {name: credentials, mountPath: /credentials, readOnly: true}
+            {{- if .Values.broker }}
+            - {name: identity, mountPath: /identity, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: {{ .Release.Name }}}
+        - name: policy
+          configMap: {name: {{ .Values.policyConfigMap }}}
+        - name: credentials
+          secret: {secretName: {{ .Values.credentialsSecret }}}
+        {{- if .Values.broker }}
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken: {audience: keymint, expirationSeconds: 600, path: token}
+        {{- end }}

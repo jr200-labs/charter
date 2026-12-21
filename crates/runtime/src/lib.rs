@@ -1,0 +1,364 @@
+use anyhow::{Context, Result, ensure};
+use charter_core::{Policy, Scope, hash, patch, valid};
+use charter_github::Api;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeSet,
+    time::{SystemTime, UNIX_EPOCH},
+};
+mod release;
+pub mod store;
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+fn canonical(v: &mut Value) {
+    match v {
+        Value::Object(m) => {
+            for x in m.values_mut() {
+                canonical(x)
+            }
+        }
+        Value::Array(a) => {
+            for x in a.iter_mut() {
+                canonical(x)
+            }
+            a.sort_by_cached_key(Value::to_string)
+        }
+        _ => (),
+    }
+}
+fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) -> Result<()> {
+    let list = api.list(&format!("{base}?includes_parents=false"))?;
+    let mut items = list.iter().filter(|x| x["name"] == desired["name"]);
+    let first = items.next();
+    ensure!(items.next().is_none(), "duplicate ruleset");
+    let mut target = desired.clone();
+    canonical(&mut target);
+    let mut before = Value::Null;
+    let mut path = base.to_owned();
+    if let Some(row) = first {
+        path = format!(
+            "{base}/{}",
+            row["id"].as_u64().context("missing ruleset id")?
+        );
+        let mut live = api.get(&path)?;
+        ensure!(
+            live["bypass_actors"].is_array()
+                && live["target"] == target["target"]
+                && live["name"] == target["name"],
+            "cannot verify ruleset ownership or bypasses"
+        );
+        live.as_object_mut()
+            .unwrap()
+            .retain(|k, _| target.get(k).is_some());
+        canonical(&mut live);
+        if live == target {
+            return Ok(());
+        }
+        before = live;
+    }
+    changes.push(json!({"path":path,"method":if first.is_some(){"PUT"}else{"POST"},"before":hash(&before),"after":hash(&target),"rule":desired["name"],"automatic":false,"payload":desired}));
+    Ok(())
+}
+pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Result<Value> {
+    let o = p.organisations.get(org).context("unknown organisation")?;
+    let info = api.get(&format!("/orgs/{org}"))?;
+    let paid = match o.scope {
+        Scope::Organisation => true,
+        Scope::Repository => false,
+        Scope::Auto => match info["plan"]["name"].as_str() {
+            Some("free") => false,
+            Some("team" | "business" | "enterprise") => true,
+            _ => anyhow::bail!("unknown plan, set scope explicitly"),
+        },
+    };
+    ensure!(info["id"].as_u64().is_some(), "missing organisation id");
+    let mut changes = vec![];
+    let mut inventory = vec![];
+    let global: BTreeSet<_> = p
+        .defaults
+        .rulesets
+        .iter()
+        .chain(&o.settings.rulesets)
+        .collect();
+    if paid && filter.is_none() {
+        for key in &global {
+            let mut desired = p.rulesets[*key].clone();
+            if desired["conditions"]["repository_name"].is_null() {
+                desired["conditions"]["repository_name"] = json!({"include":["~ALL"],"exclude":[]});
+            }
+            rule(
+                api,
+                &format!("/orgs/{org}/rulesets"),
+                &desired,
+                &mut changes,
+            )?;
+        }
+    }
+    let shared_changes = changes.len();
+    let mut repos = api.list(&format!("/orgs/{org}/repos?type=all&sort=full_name"))?;
+    if o.installation_id.is_some() {
+        let installed = api.list("/installation/repositories")?;
+        let expected: BTreeSet<_> = repos.iter().map(|r| r["id"].as_u64()).collect();
+        let seen: BTreeSet<_> = installed.iter().map(|r| r["id"].as_u64()).collect();
+        ensure!(
+            expected == seen && !seen.contains(&None),
+            "installation coverage mismatch"
+        );
+    }
+    repos.sort_by_key(|r| r["id"].as_u64());
+    let mut ids = BTreeSet::new();
+    for repo in repos {
+        let name = repo["name"].as_str().context("missing name")?;
+        ensure!(
+            valid(name)
+                && repo["owner"]["login"]
+                    .as_str()
+                    .is_some_and(|x| x.eq_ignore_ascii_case(org)),
+            "repository outside scope"
+        );
+        if filter.is_some_and(|f| f != name) {
+            continue;
+        }
+        let id = repo["id"].as_u64().context("missing id")?;
+        ensure!(ids.insert(id), "unstable inventory");
+        if repo["archived"] == true || o.exclude_forks && repo["fork"] == true {
+            inventory.push(json!({"id":id,"name":name,"state":"excluded"}));
+            continue;
+        }
+        let base = format!("/repos/{org}/{name}");
+        let live = api.get(&base)?;
+        ensure!(
+            live["id"] == id && live["archived"] == false,
+            "repository changed"
+        );
+        let effective = p.resolve(org, name, id, now())?;
+        let start = changes.len();
+        if let Some(publisher) = o.publishers.get(name) {
+            release::inspect(api, &base, id, publisher, &mut changes)?;
+        }
+        let delta = patch(&live, &effective)?;
+        let protected = o.protected.contains(name)
+            || o.publishers.contains_key(name)
+            || effective.exception_expired;
+        let current: Value = effective
+            .settings
+            .keys()
+            .map(|k| (k.clone(), live[k].clone()))
+            .collect();
+        if delta != json!({}) {
+            let safe = delta
+                .as_object()
+                .unwrap()
+                .iter()
+                .all(|(k, v)| match k.as_str() {
+                    "delete_branch_on_merge" | "allow_squash_merge" | "allow_update_branch" => {
+                        v == true
+                    }
+                    "allow_merge_commit" | "allow_rebase_merge" => v == false,
+                    _ => false,
+                });
+            changes.push(json!({"method":"PATCH","path":base,"id":id,"before":current,"payload":delta,"automatic":safe&&!protected&&o.automate}));
+        }
+        let unsupported = !paid && live["private"] == true && !effective.rules.is_empty();
+        let mut pending = vec![];
+        for key in &effective.rules {
+            if unsupported || paid && global.contains(key) {
+                continue;
+            }
+            let mut desired = p.rulesets[key].clone();
+            ensure!(
+                desired["conditions"]["repository_name"].is_null()
+                    || desired["conditions"]["repository_name"]
+                        == json!({"include":["~ALL"],"exclude":[]}),
+                "cannot expand a restricted rule"
+            );
+            desired["conditions"]
+                .as_object_mut()
+                .unwrap()
+                .remove("repository_name");
+            let count = changes.len();
+            rule(api, &format!("{base}/rulesets"), &desired, &mut changes)?;
+            if changes.len() > count {
+                let change = changes.last_mut().unwrap();
+                change["id"] = json!(id);
+                let mut baseline = desired.clone();
+                baseline["rules"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|r| r["type"] != "required_status_checks");
+                canonical(&mut baseline);
+                let creation = change["method"] == "POST";
+                let activation = change["before"] == hash(&baseline);
+                if creation || activation {
+                    let pending_start = pending.len();
+                    let checks: Vec<_> = desired["rules"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|r| r["type"] == "required_status_checks")
+                        .collect();
+                    if !checks.is_empty() {
+                        let branch = live["default_branch"]
+                            .as_str()
+                            .context("missing default branch")?;
+                        let runs = if live["size"] == 0 || !valid(branch) {
+                            json!({})
+                        } else {
+                            api.get(&format!("{base}/commits/{branch}/check-runs?per_page=100"))?
+                        };
+                        for c in checks {
+                            for check in c["parameters"]["required_status_checks"]
+                                .as_array()
+                                .context("invalid required checks")?
+                            {
+                                if !runs["check_runs"].as_array().is_some_and(|rs| {
+                                    rs.iter().any(|r| {
+                                        r["name"] == check["context"]
+                                            && (check["integration_id"].is_null()
+                                                || r["app"]["id"] == check["integration_id"])
+                                    })
+                                }) {
+                                    pending.push(check["context"].clone());
+                                }
+                            }
+                        }
+                        if pending.len() != pending_start {
+                            if !creation || baseline["rules"].as_array().unwrap().is_empty() {
+                                changes.pop();
+                                continue;
+                            }
+                            change["payload"] = baseline;
+                            change["after"] = json!(hash(&change["payload"]));
+                        }
+                    }
+                    change["automatic"] = json!(o.automate && !protected);
+                }
+            }
+        }
+        let state = if unsupported {
+            "unsupported"
+        } else if effective.exception_expired {
+            "expired"
+        } else if !pending.is_empty() {
+            "pending"
+        } else if changes.len() > start || shared_changes > 0 {
+            "drift"
+        } else {
+            "compliant"
+        };
+        inventory.push(json!({"id":id,"name":name,"current":current,"effective":effective,"state":state,"pending":pending}));
+    }
+    if filter.is_none() {
+        for (name, publisher) in &o.publishers {
+            ensure!(
+                inventory.iter().any(|r| r["name"] == *name
+                    && r["id"] == publisher.repository_id
+                    && r["state"] != "excluded"),
+                "missing release repository"
+            );
+        }
+    }
+    ensure!(!inventory.is_empty(), "empty or inaccessible inventory");
+    let mut plan = json!({"org":org,"org_id":info["id"],"scope":filter,"policy":hash(p),"inventory":inventory,"changes":changes});
+    plan["id"] = json!(hash(&plan));
+    Ok(plan)
+}
+pub fn public(plan: &Value) -> Value {
+    let mut v = plan.clone();
+    for c in v["changes"].as_array_mut().into_iter().flatten() {
+        if c.get("rule").is_some() {
+            c.as_object_mut().unwrap().remove("payload");
+        }
+    }
+    v
+}
+pub fn apply(
+    api: &dyn Api,
+    p: &Policy,
+    org: &str,
+    filter: Option<&str>,
+    id: &str,
+    automatic: bool,
+) -> Result<Value> {
+    apply_until(api, p, org, filter, id, automatic, u64::MAX)
+}
+pub fn apply_until(
+    api: &dyn Api,
+    p: &Policy,
+    org: &str,
+    filter: Option<&str>,
+    id: &str,
+    automatic: bool,
+    until: u64,
+) -> Result<Value> {
+    let plan = scan(api, p, org, filter)?;
+    ensure!(plan["id"] == id, "stale plan");
+    for c in plan["changes"].as_array().unwrap() {
+        if automatic && c["automatic"] != true {
+            continue;
+        }
+        ensure!(now() < until, "approval expired");
+        let path = c["path"].as_str().unwrap();
+        if let Some(repo_id) = c["id"].as_u64() {
+            let live = api.get(
+                c["repo"]
+                    .as_str()
+                    .unwrap_or_else(|| path.split("/rulesets").next().unwrap()),
+            )?;
+            ensure!(
+                live["id"] == repo_id && live["archived"] == false,
+                "repository changed"
+            );
+            if c["special"] == true {
+                ensure!(
+                    api.get(c["read"].as_str().unwrap_or(path))? == c["before"],
+                    "release state changed"
+                );
+                ensure!(now() < until, "approval expired");
+                api.request(
+                    c["method"].as_str().unwrap(),
+                    path,
+                    (!c["payload"].is_null()).then_some(&c["payload"]),
+                )?;
+                continue;
+            }
+            if c["method"] == "PATCH" {
+                for (k, v) in c["before"].as_object().unwrap() {
+                    ensure!(live[k] == *v, "settings changed")
+                }
+            }
+        }
+        if c["method"] == "PUT" {
+            let mut live = api.get(path)?;
+            live.as_object_mut()
+                .context("invalid rule")?
+                .retain(|k, _| c["payload"].get(k).is_some());
+            canonical(&mut live);
+            ensure!(hash(&live) == c["before"], "ruleset changed");
+        }
+        if c["method"] == "POST" {
+            ensure!(
+                !api.list(&format!("{path}?includes_parents=false"))?
+                    .iter()
+                    .any(|r| r["name"] == c["rule"]),
+                "rule already exists"
+            )
+        }
+        ensure!(now() < until, "approval expired");
+        api.request(c["method"].as_str().unwrap(), path, Some(&c["payload"]))?;
+    }
+    let after = scan(api, p, org, filter)?;
+    ensure!(
+        !after["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| !automatic || c["automatic"] == true),
+        "verification failed, re-plan"
+    );
+    Ok(after)
+}

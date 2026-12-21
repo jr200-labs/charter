@@ -1,0 +1,16 @@
+[package]
+name = "charter-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true
+tiny_http.workspace = true
+charter-core = { path = "../core" }
+charter-runtime = { path = "../runtime" }
+charter-github = { path = "../github" }
