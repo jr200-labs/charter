@@ -101,7 +101,11 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
     }
     let shared_changes = changes.len();
     let mut repos = api.list(&format!("/orgs/{org}/repos?type=all&sort=full_name"))?;
-    if o.installation_id.is_some() {
+    if p.controller_app.as_ref().is_some_and(|app| {
+        p.applications[app].installations[org]
+            .installation_id
+            .is_some()
+    }) {
         let installed = api.list("/installation/repositories")?;
         let expected: BTreeSet<_> = repos.iter().map(|r| r["id"].as_u64()).collect();
         let seen: BTreeSet<_> = installed.iter().map(|r| r["id"].as_u64()).collect();

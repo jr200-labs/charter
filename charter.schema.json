@@ -21,10 +21,6 @@
               "auto"
             ]
           },
-          "installation_id": {
-            "type": "integer",
-            "minimum": 1
-          },
           "settings": {
             "$ref": "#/$defs/layer"
           },
@@ -252,6 +248,8 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "account_id": {"type":"integer","minimum":1},
+        "broker_alias": {"type":"string", "pattern":"^[a-z0-9-]+$"},
         "installation_id": {
           "type": "integer",
           "minimum": 1
@@ -283,6 +281,7 @@
         "installations"
       ],
       "properties": {
+        "owner_id": {"type":"integer","minimum":1},
         "owner": {
           "type": "string",
           "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",

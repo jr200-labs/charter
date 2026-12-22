@@ -9,13 +9,13 @@ Choose `organisation` for rules shared across the organisation or `repository` f
 
 Set `GH_TOKEN` through your secret manager. Run `charter audit example` to see the current and expected settings. Use `charter explain example api` to see where one repository's settings came from. A single repository check omits shared rule changes. Pending checks need a matching build on the default branch. Unsupported and failed checks need attention.
 
-Run `charter plan example` to save a request on this computer. Check every change and the policy file, including any rule marked by a changed hash. A hash tells you the rule changed without displaying private addresses. To apply the reviewed request within 15 minutes, run `CHARTER_ENABLE_WRITES=true charter apply example ID TICKET` with the returned values in the same directory. If the settings have changed, make a fresh plan. Run another audit afterwards.
+Run `charter plan example` to save a request on this computer. Check every change and the policy file, including any rule marked by a changed hash. A hash tells you the rule changed without displaying private addresses. To apply the reviewed request within 15 minutes, run `CHARTER_MODE=enforce charter apply example ID TICKET` with the returned values in the same directory. If the settings have changed, make a fresh plan. Run another audit afterwards.
 
 ## Run regular checks
 
 Install a GitHub App for all repositories. Grant repository administration read access and checks read access. For shared rules include organisation administration read access. Grant write access only for settings managed here. A publishing policy also needs Actions variables access. Supply a rotating installation token in a file named after each organisation under `CHARTER_TOKEN_DIR`. Keep the signing key outside Charter.
 
-Set `CHARTER_READ_FILE`, `CHARTER_APPROVAL_FILE` and `CHARTER_WEBHOOK_FILE` to files containing three different random secrets of at least 32 characters. Keep approval access with the trusted reviewer. Run `charter serve` on persistent storage. Expose only the signed webhook path and, if enabled, the registration callback through HTTPS. Subscribe to repository and installation events and set each organisation's `installation_id`. The service checks on startup and hourly even when events are missed.
+Set `CHARTER_READ_FILE`, `CHARTER_APPROVAL_FILE` and `CHARTER_WEBHOOK_FILE` to files containing three different random secrets of at least 32 characters. Keep approval access with the trusted reviewer. Run `charter serve` on persistent storage. Expose only the signed webhook path and, if enabled, the registration callback through HTTPS. Subscribe to repository and installation events and record each installation in the registration lock. The service checks on startup and hourly even when events are missed.
 
 The Helm chart expects a ConfigMap with `charter.yaml` and a Secret with `read`, `approval`, `webhook` and the organisation token files. Change `policyRevision` when replacing the policy. Back up the database with SQLite's backup command. Restore it with the service stopped and rotate approval credentials before restarting.
 
@@ -45,6 +45,20 @@ branch, and an account that can approve the GitHub App. Verify your Kubernetes
 context first. Setup needs permission to inspect workloads, manage the listed
 secrets, request a short-lived installer token and forward the registry port.
 
+Choose an internal key for each App and set its GitHub name in `slug`.
+The controller points to the internal key. Start with an empty JSON object
+in the registration lock for a new installation. Setup records public IDs
+there after verifying them. Keep keys out of both files. Generate the settings
+read by the chart with the same release that runs setup.
+
+```sh
+charter --policy examples/declarations.yaml render --registrations examples/registrations.lock.json >runtime.json
+charter --policy runtime.json registry-apps
+```
+
+Review the registry entries against independent access limits. The controller
+waits at zero replicas until its App and installations have IDs.
+
 Copy the [setup file](https://github.com/jr200-labs/charter/blob/master/examples/bootstrap.yaml)
 to `bootstrap/charter.yaml` in your settings repository. Set the repository,
 branch, context, policy path, registry, destinations and recovery public key.
@@ -66,7 +80,7 @@ with the same recovery archive to reuse the saved registration.
 The registry must support the encrypted registration API. Configure the installer
 account as administrator, declare the controller owner, permissions, events and
 installations, and grant the hosted service access to the token alias
-`charter-ORG` for each organisation. Mount the registry identity secret's
+declared as `broker_alias` for each organisation. Mount the registry identity secret's
 `identity` field as a file in the broker. Keep the installer account out of pods.
 Set the chart's broker address and audience. The dashboard needs read and
 registration credentials. Give the approval credential only to the service
@@ -98,7 +112,7 @@ CLI and list the paths to your Flux Kustomizations in the same repository.
 flux:
   domain: cluster.local
   resources: [clusters/example/services.yaml]
-inventory: {org: example, path: inventory.json}
+inventories: [{org: example, path: inventory.json}]
 handover: https://dashboard.example.org
 ```
 
@@ -123,7 +137,7 @@ encrypted App registrations. Keep a separate offline copy. The same archive
 path is used on subsequent runs unless you pass `--archive`.
 
 - `backup` updates the archive with the controller and any additional slugs
-  listed under `managed_apps`. Back up service databases separately.
+  with broker aliases. Back up service databases separately.
 - `repair` recreates missing resources using the archive. A conflicting secret
   stops the operation.
 - `restore` allows a new cluster ID under the same named context. Check the
@@ -132,6 +146,21 @@ path is used on subsequent runs unless you pass `--archive`.
 - `--non-interactive` returns a pending action and exit code 3 when a person
   needs to act. Use `--yes --context example` only after reviewing the plan.
   GitHub approvals are still required.
+
+### Backups and key changes
+
+If you configure `backup`, provision a versioned bucket first. Configure the
+AWS CLI locally and set `AWS_ENDPOINT_URL_S3` to the approved endpoint.
+Keep an independent copy and test `restore --snapshot VERSION` with a
+fresh archive path and the recovery key. Each upload reads back that version.
+
+Use `adopt --app-id ID --signing-key PATH` for an existing registration.
+Select another brokered App with `--application SLUG`. Use `rotate` with
+the replacement key, `--app-id` and `--registry-revision` to replace a signing key.
+Coordinate `--webhook-file` with GitHub and test a signed delivery.
+Run `backup` before `rotate-clients` or `rotate-registry`. Resume an
+interrupted rotation with the same command and archive. Verify each
+consumer before revoking retired keys on GitHub.
 
 ### Register from a dashboard
 

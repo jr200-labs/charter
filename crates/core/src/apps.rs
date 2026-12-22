@@ -4,6 +4,8 @@ use super::*;
 #[serde(deny_unknown_fields)]
 pub struct Application {
     pub owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_id: Option<u64>,
     #[serde(default)]
     pub public: bool,
     #[serde(default)]
@@ -23,7 +25,11 @@ pub struct Application {
 #[derive(Serialize, Deserialize, Debug, Clone, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Installation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub broker_alias: Option<String>,
     pub installation_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_id: Option<u64>,
     #[serde(default)]
     pub consumers: Set<String>,
     #[serde(default)]
@@ -76,6 +82,7 @@ impl Policy {
     pub fn validate_apps(&self) -> Result<()> {
         let mut ids = Set::new();
         let mut installations = Set::new();
+        let mut aliases = Set::new();
         for (name, a) in &self.applications {
             ensure!(
                 slug(name)
@@ -120,7 +127,17 @@ impl Policy {
                 a.events.is_empty() || a.webhook.is_some() || a.app_id.is_some(),
                 "events require a webhook"
             );
+            let brokered = a.installations.values().any(|i| i.broker_alias.is_some());
             for (org, i) in &a.installations {
+                if brokered {
+                    ensure!(
+                        !a.external
+                            && i.broker_alias
+                                .as_ref()
+                                .is_some_and(|key| slug(key) && aliases.insert(key)),
+                        "missing, invalid or duplicate broker alias"
+                    );
+                }
                 ensure!(
                     slug(org)
                         && self.organisations.contains_key(org)
@@ -154,15 +171,12 @@ impl Policy {
                 .get(name)
                 .context("unknown controller app")?;
             ensure!(!app.external, "external controller");
-            for (org, o) in &self.organisations {
+            for org in self.organisations.keys() {
                 let i = app
                     .installations
                     .get(org)
                     .context("missing controller installation")?;
-                ensure!(
-                    i.repositories.is_none() && i.installation_id == o.installation_id,
-                    "controller installation mismatch"
-                );
+                ensure!(i.repositories.is_none(), "controller installation mismatch");
             }
         }
         Ok(())
@@ -234,6 +248,14 @@ mod tests {
         assert!(p.validate_apps().is_err());
         let a = p.applications.get_mut(name).unwrap();
         a.public = true;
+        assert!(p.validate_apps().is_err());
+        p.applications
+            .get_mut(name)
+            .unwrap()
+            .installations
+            .get_mut("second")
+            .unwrap()
+            .broker_alias = Some("other-token".into());
         p.validate_apps().unwrap();
         p.applications.get_mut(name).unwrap().owner = "unknown".into();
         assert!(p.validate_apps().is_err());

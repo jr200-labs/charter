@@ -16,6 +16,11 @@ struct Args {
 #[derive(Subcommand)]
 enum Cmd {
     Validate,
+    Render {
+        #[arg(long)]
+        registrations: String,
+    },
+    RegistryApps,
     /// Inspect, install or recover an approved environment.
     Bootstrap(charter_bootstrap::Args),
     Inventory {
@@ -60,9 +65,20 @@ fn main() -> Result<()> {
         }
         return Ok(());
     }
+    if let Cmd::Render { registrations } = &args.cmd {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&charter_bootstrap::render(
+                &std::fs::read(&args.policy)?,
+                &std::fs::read(registrations)?
+            )?)?
+        );
+        return Ok(());
+    }
     let p = Policy::parse(&std::fs::read(args.policy)?)?;
     let out = match &args.cmd {
-        Cmd::Bootstrap(_) => unreachable!(),
+        Cmd::Bootstrap(_) | Cmd::Render { .. } => unreachable!(),
+        Cmd::RegistryApps => charter_bootstrap::registry_apps(&p)?,
         Cmd::Inventory { org } => p.inventory(org)?,
         Cmd::Applications { org } => {
             ensure!(p.organisations.contains_key(org), "unknown organisation");
@@ -76,7 +92,7 @@ fn main() -> Result<()> {
         Cmd::Serve { listen } => return charter_server::serve(p, args.db, listen.clone()),
         Cmd::Apply { org, id, ticket } => {
             ensure!(
-                std::env::var("CHARTER_ENABLE_WRITES").as_deref() == Ok("true")
+                std::env::var("CHARTER_MODE").as_deref() == Ok("enforce")
                     && std::env::var_os("CHARTER_BROKER").is_none(),
                 "standalone writes disabled"
             );

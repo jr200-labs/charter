@@ -5,7 +5,7 @@ set -euo pipefail
 die() { printf 'Charter setup: %s\n' "$*" >&2; exit 1; }
 
 main() {
-    local repo=${1:-} action=${2:-init} platform asset base tool digest actual file
+    local repo=${1:-} action=${2:-init} platform asset base tool digest actual file tag
     [[ $# -le 2 && $repo =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] ||
         die 'Usage: bash setup.sh OWNER/REPO [init|plan|status]'
     case "$action" in
@@ -45,7 +45,10 @@ main() {
     umask 077
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/charter.XXXXXXXX")
     trap 'rm -rf -- "$tmp"' EXIT
-    base=https://github.com/jr200-labs/charter/releases/latest/download
+    tag=$(gh api -H 'Accept: application/vnd.github.raw+json' "repos/$repo/contents/bootstrap/charter.yaml" |
+        awk '$1 == "cli_tag:" && NF == 2 {print $2}')
+    [[ $tag =~ ^charter-v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die 'Set cli_tag to an exact published release in bootstrap/charter.yaml.'
+    base=https://github.com/jr200-labs/charter/releases/download/$tag
     printf 'Downloading %s…\n' "$asset" >&2
     for tool in "$asset" "$asset.sha256"; do
         curl -qfsSL --proto '=https' --proto-redir '=https' --retry 2 --connect-timeout 15 \
@@ -56,7 +59,7 @@ main() {
     actual=$(checksum "$tmp/$asset")
     [[ ${actual%% *} == "$digest" ]] || die 'Checksum mismatch. Stopping before setup.'
     chmod 700 "$tmp/$asset"
-    "$tmp/$asset" bootstrap "$action" --repo "$repo" </dev/null
+    CHARTER_RELEASE_TAG="$tag" "$tmp/$asset" bootstrap "$action" --repo "$repo" </dev/null
 }
 
 main "$@"

@@ -5,7 +5,7 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 export PATH="$work:$PATH" TMPDIR="$work" SOPS_AGE_KEY_FILE="$work/key with spaces"
 touch "$SOPS_AGE_KEY_FILE"
-printf '#!/bin/bash\nexit 0\n' >"$work/gh"
+printf '#!/bin/bash\necho cli_tag: charter-v0.3.0\nexit 0\n' >"$work/gh"
 cp "$work/gh" "$work/kubectl"
 cat >"$work/uname" <<'SH'
 #!/bin/bash
@@ -17,6 +17,7 @@ SH
 cat >"$work/curl" <<'SH'
 #!/bin/bash
 set -eu
+[[ $* == *"/download/charter-v0.3.0/"* ]]
 while [[ $1 != -o ]]; do shift; done
 case "$2" in
     */charter-aarch64-apple-darwin)

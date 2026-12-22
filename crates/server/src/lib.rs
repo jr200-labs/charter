@@ -29,7 +29,7 @@ fn secret(k: &str) -> Result<String> {
     Ok(v)
 }
 fn writes() -> bool {
-    env::var("CHARTER_ENABLE_WRITES").as_deref() == Ok("true")
+    env::var("CHARTER_MODE").as_deref() == Ok("enforce")
 }
 fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
     let method = r.method().to_string();
@@ -51,8 +51,9 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
         );
         let v: Value = serde_json::from_slice(&buf)?;
         let installation = v["installation"]["id"].as_u64().context("installation")?;
-        let (org, _) = p
-            .organisations
+        let app = p.controller_app.as_ref().context("controller required")?;
+        let (org, _) = p.applications[app]
+            .installations
             .iter()
             .find(|(_, o)| o.installation_id == Some(installation))
             .context("unknown installation")?;
@@ -211,6 +212,7 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
     }
 }
 pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
+    let started = now();
     let mut s = Store::open(&db)?;
     secret("CHARTER_READ_FILE")?;
     let server = Server::http(addr).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -276,7 +278,12 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
         ensure!(!thread.is_finished(), "worker stopped");
         if let Some(mut r) = server.recv_timeout(Duration::from_secs(2))? {
             if r.url() == "/metrics" && r.method().as_str() == "GET" {
-                let mut text = String::new();
+                let mut text = format!(
+                    "charter_policy_info{{revision=\"{}\",mode=\"{}\"}} 1\n",
+                    charter_core::hash(p.as_ref()),
+                    if writes() { "enforce" } else { "observe" }
+                );
+                text.push_str(&format!("charter_started_seconds {started}\n"));
                 for org in p.organisations.keys() {
                     text.push_str(&s.metrics(org)?);
                 }
