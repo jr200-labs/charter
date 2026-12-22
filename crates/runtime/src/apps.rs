@@ -173,7 +173,7 @@ fn problems(a: &Application, i: &Installation, id: u64, v: &Value) -> Vec<&'stat
         permissions
             .entry("metadata".into())
             .or_insert("read".into());
-        if v["permissions"] != json!(permissions) {
+        if !policy_permissions(&v["permissions"]).is_ok_and(|p| p == json!(permissions)) {
             errors.push("permissions")
         }
         if v["events"].as_array().map(|arr| {
@@ -273,6 +273,22 @@ fn live_app(
     Ok((c, token, live))
 }
 
+/// Translate GitHub's repository Variables key to the spelling used by policy.
+fn policy_permissions(value: &Value) -> Result<Value> {
+    let mut permissions = value
+        .as_object()
+        .context("GitHub omitted app permissions")?
+        .clone();
+    if let Some(level) = permissions.remove("actions_variables") {
+        ensure!(
+            permissions.get("variables").is_none_or(|old| old == &level),
+            "conflicting repository Variables permissions from GitHub"
+        );
+        permissions.insert("variables".into(), level);
+    }
+    Ok(Value::Object(permissions))
+}
+
 pub fn variables_access(
     a: &Application,
     name: &str,
@@ -280,9 +296,7 @@ pub fn variables_access(
     identity: &str,
 ) -> Result<&'static str> {
     let (_, _, live) = live_app(a, name, bundle, identity)?;
-    let permissions = live["permissions"]
-        .as_object()
-        .context("GitHub omitted app permissions")?;
+    let permissions = policy_permissions(&live["permissions"])?;
     Ok(match permissions.get("variables").map(Value::as_str) {
         None | Some(Some("none")) => "No access",
         Some(Some("read")) => "Read-only",
@@ -299,11 +313,12 @@ pub fn verify_installations(
 ) -> Result<Value> {
     let (c, token, live) = live_app(a, name, bundle, identity)?;
     let id = live["id"].as_u64().context("app id")?;
+    let permissions = policy_permissions(&live["permissions"])?;
     ensure!(
-        live["permissions"] == json!(a.permissions) || {
+        permissions == json!(a.permissions) || {
             let mut expected = a.permissions.clone();
             expected.entry("metadata".into()).or_insert("read".into());
-            live["permissions"] == json!(expected)
+            permissions == json!(expected)
         },
         "registered permissions differ from policy"
     );
@@ -454,4 +469,14 @@ mod tests {
             vec!["identity", "repository access", "permissions", "events"]
         );
     }
+}
+
+#[test]
+fn github_repository_variables_match_policy() {
+    let live = json!({"actions_variables":"write","metadata":"read","organization_actions_variables":"read"});
+    assert_eq!(
+        policy_permissions(&live).unwrap(),
+        json!({"variables":"write","metadata":"read","organization_actions_variables":"read"})
+    );
+    assert!(policy_permissions(&json!({"actions_variables":"read","variables":"write"})).is_err());
 }
