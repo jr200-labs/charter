@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.5.5](https://github.com/jr200-labs/charter/compare/charter-v0.5.4...charter-v0.5.5) (2026-12-22)
+
+
+### Features
+
+* correlate Charter logs scan history and operation metrics ([d67caac](https://github.com/jr200-labs/charter/commit/d67caac43228c5c84df1cbfd5e4f0dd89d77136c))
+
+
+### Bug Fixes
+
+* **deps:** update dependency jr200-labs/github-action-templates to shared-v0.1.161 ([30cd03e](https://github.com/jr200-labs/charter/commit/30cd03e999369657421f3c667632325884c66b5d))
+* **deps:** update ghcr.io/jr200-labs/charter docker tag to v0.5.4 ([cf16ed3](https://github.com/jr200-labs/charter/commit/cf16ed31f09005ac71af4feb7f20cb07bfed0f39))
+
 ## [0.5.4](https://github.com/jr200-labs/charter/compare/charter-v0.5.3...charter-v0.5.4) (2026-12-22)
 
 
