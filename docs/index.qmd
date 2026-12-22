@@ -154,6 +154,33 @@ path is used on subsequent runs unless you pass `--archive`.
   needs to act. Use `--yes --context example` only after reviewing the plan.
   GitHub approvals are still required.
 
+### Start over after an interrupted setup
+
+Use `init` to resume. If you want to discard the pending registration,
+append `reset` to the setup command or run the following command.
+
+```sh
+charter bootstrap reset --repo example/operations
+```
+
+Check the App name in GitHub first. Reset leaves the GitHub App untouched.
+An App that still owns the name can prevent a new registration. If you
+need to keep that App and its signing key, recover the saved registration
+instead. Do not delete an App that other installations depend on.
+
+Reset requires browser confirmation, the original archive on this computer,
+and a matching registry identity. For an archive encrypted with an earlier
+operator key, install the age CLI and set `SOPS_AGE_KEY_FILE` to that key
+file. Leave `CHARTER_RECOVERY_KEY_FILE` unset. Reset checks the cluster
+and registry, keeps the encrypted original in a separate file beside the
+archive, and replaces an obsolete registry identity before restarting setup.
+Keep the original key with your recovery records, separate from the backup.
+
+Reset stops for registered or revoked Apps, other managed Apps, provisioned
+client credentials, or a different cluster. If interrupted during the key
+replacement, repeat `reset`. Once the registration form opens use `init`
+to resume. Never run two installers against the same cluster at once.
+
 ### Backups and key changes
 
 Run `charter bootstrap backup` to refresh the encrypted archive on this

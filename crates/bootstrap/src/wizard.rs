@@ -7,6 +7,17 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 pub fn confirm(plan: &Value) -> Result<()> {
+    if plan["operation"] == "Reset" {
+        return page(
+            "Start over with this installation?",
+            &format!(
+                "<p>Save an encrypted copy of the archive, discard pending registration details and restart setup. An obsolete registry key will be replaced. No GitHub App is deleted. If the name is taken, cancel and review the existing App first.</p><pre>{}</pre>",
+                escape(&serde_json::to_string_pretty(plan)?)
+            ),
+            "Back up and start over",
+            || Ok(None),
+        );
+    }
     page(
         "Review installation",
         &format!(

@@ -33,6 +33,12 @@ code=0
 bash -s -- example/operations <setup.sh || code=$?
 [[ $code == 3 && $(cat "$work/args") == 'bootstrap init --repo example/operations' ]]
 rm "$work/args"
+code=0
+bash -s -- example/operations reset <setup.sh || code=$?
+[[ $code == 3 && $(cat "$work/args") == 'bootstrap reset --repo example/operations' ]]
+rm "$work/args"
+if bash -s -- example/operations reset --yes <setup.sh 2>/dev/null; then exit 1; fi
+[[ ! -e $work/args ]]
 if CORRUPT=1 bash -s -- example/operations <setup.sh 2>"$work/error"; then exit 1; fi
 grep -q 'Checksum mismatch' "$work/error"
 [[ ! -e $work/args ]]

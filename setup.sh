@@ -7,10 +7,10 @@ die() { printf 'Charter setup: %s\n' "$*" >&2; exit 1; }
 main() {
     local repo=${1:-} action=${2:-init} platform asset base tool digest actual file tag
     [[ $# -le 2 && $repo =~ ^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$ ]] ||
-        die 'Usage: bash setup.sh OWNER/REPO [init|plan|status]'
+        die 'Usage: bash setup.sh OWNER/REPO [init|plan|status|reset]'
     case "$action" in
-        init|plan|status) ;;
-        *) die 'Choose init, plan or status.' ;;
+        init|plan|status|reset) ;;
+        *) die 'Choose init, plan, status or reset.' ;;
     esac
 
     platform="$(uname -s)/$(uname -m)"
