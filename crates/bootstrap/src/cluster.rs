@@ -35,7 +35,7 @@ impl Cluster<'_> {
         command("flux", &list, None).context("Flux operation failed")?;
         Ok(())
     }
-    fn get(&self, ns: &str, kind: &str, name: &str) -> Result<Option<Value>> {
+    pub(super) fn get(&self, ns: &str, kind: &str, name: &str) -> Result<Option<Value>> {
         let out = self.kubectl(
             &[
                 "-n",
@@ -55,7 +55,7 @@ impl Cluster<'_> {
             Ok(Some(serde_json::from_slice(&out)?))
         }
     }
-    fn exists(&self, ns: &str, kind: &str, name: &str) -> Result<bool> {
+    pub(super) fn exists(&self, ns: &str, kind: &str, name: &str) -> Result<bool> {
         Ok(!self
             .kubectl(
                 &[

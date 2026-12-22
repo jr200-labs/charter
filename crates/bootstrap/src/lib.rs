@@ -2,6 +2,7 @@
 mod audit;
 mod cluster;
 mod release;
+mod reset;
 mod rotation;
 use std::time::Instant;
 mod git;
@@ -69,6 +70,8 @@ enum Output {
 enum Action {
     /// Set up the environment or resume an interrupted installation.
     Init,
+    /// Back up an unfinished installation and restart registration after browser confirmation.
+    Reset,
     /// Inspect the cluster and declared installation without making changes.
     Status,
     /// Show the targets and requested permissions before installation.
@@ -494,6 +497,24 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         key_path != archive && key_path != archive.with_added_extension("lock"),
         "separate the key and archive paths"
     );
+    let reset = args.action == Action::Reset;
+    if reset {
+        ensure!(
+            !args.yes
+                && !args.non_interactive
+                && args.application.is_none()
+                && args.archive.is_none()
+                && explicit.is_none(),
+            "reset requires interactive confirmation and default archive and key paths"
+        );
+        ensure!(
+            managed.is_empty()
+                && app.app_id.is_none()
+                && state["identity"] == true
+                && archive.try_exists()?,
+            "reset requires a single unfinished controller with a local archive and registry identity"
+        );
+    }
     let plan = json!({"operation":format!("{:?}",args.action),"proposed_id":args.app_id,"registry_revision":args.registry_revision,"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"key_file":key_path,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":managed,"release":c.release,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
     if matches!(args.action, Action::Plan | Action::Status) {
         return Ok(plan);
@@ -525,6 +546,16 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         git::revision(&c)? == revision,
         "the reviewed branch changed, rerun setup"
     );
+    if reset {
+        audit.measure("reset", || {
+            cluster.reset(name, &target, uid, &archive, &key_path)
+        })?;
+    } else {
+        ensure!(
+            !archive.with_added_extension("reset-pending").try_exists()?,
+            "resume interrupted setup with reset"
+        );
+    }
     let recovery_key = audit.measure("recovery_key", || {
         let fresh = explicit.is_none()
             && primary
@@ -692,7 +723,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             );
         } else {
             ensure!(
-                app.app_id.is_none() && args.action == Action::Init,
+                app.app_id.is_none() && (args.action == Action::Init || reset),
                 "restore the existing registration from backup"
             );
             if args.non_interactive {
@@ -749,7 +780,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         })
     };
     let mut registration = register();
-    if state["identity"] == false {
+    if reset || state["identity"] == false {
         for _ in 0..24 {
             if registration.is_ok() {
                 break;
