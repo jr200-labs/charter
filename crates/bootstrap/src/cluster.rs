@@ -159,7 +159,7 @@ impl Cluster<'_> {
         }
         Ok(())
     }
-    pub fn foundation(&self, identity: &Identity, revision: &str) -> Result<()> {
+    pub fn foundation(&self, revision: &str) -> Result<()> {
         let Some(f) = &self.0.flux else { return Ok(()) };
         let ns = "flux-system";
         if !self.exists(ns, "deployment", "source-controller")? {
@@ -205,11 +205,21 @@ impl Cluster<'_> {
             ])?;
         }
         if !self.exists(ns, "secret", "sops-age")? {
-            self.secret(
-                ns,
-                "sops-age",
-                json!({"age.agekey":identity.to_string().expose_secret()}),
-            )?;
+            let path = std::env::var_os("SOPS_AGE_KEY_FILE")
+                .context("set SOPS_AGE_KEY_FILE to a dedicated Flux key")?;
+            let file = SecretString::from(fs::read_to_string(path)?);
+            let mut lines = file
+                .expose_secret()
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty() && !l.starts_with('#'));
+            let key = lines.next().context("missing Flux key")?;
+            ensure!(
+                lines.next().is_none() && key.starts_with("AGE-SECRET-KEY-1"),
+                "provide one dedicated Flux SOPS identity"
+            );
+            command("age-keygen", &["-y"], Some(key.as_bytes()))?;
+            self.secret(ns, "sops-age", json!({"age.agekey":key}))?;
         }
         for path in &f.resources {
             eprintln!("Checking Flux configuration {path}…");

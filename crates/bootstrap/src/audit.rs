@@ -201,7 +201,7 @@ fn reason(error: &anyhow::Error) -> String {
         "approval expired" => "approval expired",
         "cluster context mismatch" => "cluster context mismatch",
         "another setup is in progress" => "another setup is in progress",
-        "provide --identity or SOPS_AGE_KEY_FILE" => "missing recovery key",
+        "supply the original CHARTER_RECOVERY_KEY_FILE" => "missing recovery key",
         _ => "see terminal for details",
     }
     .into()

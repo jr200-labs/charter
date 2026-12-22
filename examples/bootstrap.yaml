@@ -1,13 +1,11 @@
-version: 2
-cli_tag: charter-v0.3.0
+version: 3
+cli_tag: charter-v0.4.0
 repository: example/operations
 branch: main
 context: example
 policy: examples/declarations.yaml
 registrations: examples/registrations.lock.json
 runtime_policy: examples/apps.yaml
-# Replace this disposable public key before use.
-recovery_recipient: age1v9f8f5sjgys43zyh8sskj4f002d24932rsz9trm52hhx7c5k4clqflyepg
 registry:
   namespace: credentials
   service: registry
