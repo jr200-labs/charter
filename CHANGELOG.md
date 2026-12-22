@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.4](https://github.com/jr200-labs/charter/compare/charter-v0.5.3...charter-v0.5.4) (2026-12-22)
+
+
+### Bug Fixes
+
+* enable Renovate with the shared repository preset ([6c4722e](https://github.com/jr200-labs/charter/commit/6c4722eaa8186df0cb1e617d37d0bed722dc05b5))
+
 ## [0.5.3](https://github.com/jr200-labs/charter/compare/charter-v0.5.2...charter-v0.5.3) (2026-12-22)
 
 
