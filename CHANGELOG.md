@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.0](https://github.com/jr200-labs/charter/compare/charter-v0.2.5...charter-v0.3.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* separate verified registrations and coordinate bootstrap recovery
+
+### Features
+
+* separate verified registrations and coordinate bootstrap recovery ([20aded2](https://github.com/jr200-labs/charter/commit/20aded21a8f8be5a3f365ac0207aec253e74aa35))
+
 ## [0.2.5](https://github.com/jr200-labs/charter/compare/charter-v0.2.4...charter-v0.2.5) (2026-12-21)
 
 
