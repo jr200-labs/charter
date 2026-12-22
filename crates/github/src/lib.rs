@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use charter_core::valid;
 use reqwest::{blocking::Client, redirect::Policy};
 use serde_json::{Value, json};
-use std::{env, fs, time::Duration};
+use std::{cell::OnceCell, env, fs, time::Duration};
 pub trait Api {
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value>;
     fn get(&self, path: &str) -> Result<Value> {
@@ -30,6 +30,40 @@ pub trait Api {
 pub struct Github {
     client: Client,
     token: String,
+    write: bool,
+    rulesets: Option<RulesetCredential>,
+}
+
+struct RulesetCredential {
+    api_path: String,
+    broker_url: String,
+    token: OnceCell<String>,
+}
+
+fn broker_token(client: &Client, url: &str, scope: &Value) -> Result<String> {
+    let sa = fs::read_to_string(env::var("CHARTER_IDENTITY_FILE")?)?;
+    let answer: Value = client
+        .post(url)
+        .bearer_auth(sa.trim())
+        .json(scope)
+        .send()?
+        .error_for_status()?
+        .json()?;
+    Ok(answer["token"]
+        .as_str()
+        .context("missing installation credential")?
+        .to_owned())
+}
+
+fn ruleset_read(method: &str, path: &str, base: &str) -> bool {
+    method == "GET" && {
+        let path = path.split('?').next().unwrap_or(path);
+        path == base
+            || path
+                .strip_prefix(base)
+                .and_then(|suffix| suffix.strip_prefix('/'))
+                .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+    }
 }
 impl Github {
     pub fn connect(org: &str, policy: &charter_core::Policy, write: bool) -> Result<Self> {
@@ -66,6 +100,7 @@ impl Github {
             .redirect(Policy::none())
             .user_agent("charter")
             .build()?;
+        let mut rulesets = None;
         let token = if let Ok(url) = env::var("CHARTER_BROKER") {
             let alias = policy
                 .controller_app
@@ -76,25 +111,36 @@ impl Github {
                         .as_ref()
                 })
                 .context("missing broker alias")?;
-            let sa = fs::read_to_string(env::var("CHARTER_IDENTITY_FILE")?)?;
-            let answer: Value = client
-                .post(format!("{}/token/{alias}", url.trim_end_matches('/')))
-                .bearer_auth(sa.trim())
-                .json(&scope)
-                .send()?
-                .error_for_status()?
-                .json()?;
-            answer["token"]
-                .as_str()
-                .context("missing installation credential")?
-                .to_owned()
+            let url = format!("{}/token/{alias}", url.trim_end_matches('/'));
+            if !write
+                && config.scope != charter_core::Scope::Repository
+                && policy.controller_app.as_ref().is_some_and(|app| {
+                    policy.applications[app]
+                        .permissions
+                        .get("organization_administration")
+                        .is_some_and(|level| level == "write")
+                })
+            {
+                rulesets = Some(RulesetCredential {
+                    api_path: format!("/orgs/{org}/rulesets"),
+                    broker_url: url.clone(),
+                    token: OnceCell::new(),
+                });
+            }
+            broker_token(&client, &url, &scope)
+                .context("request scan or apply token from Keymint")?
         } else if let Ok(dir) = env::var("CHARTER_TOKEN_DIR") {
             fs::read_to_string(format!("{dir}/{org}"))?
         } else {
             env::var("GH_TOKEN").context("set GH_TOKEN or a credential provider")?
         };
         ensure!(!token.trim().is_empty(), "empty credential");
-        Ok(Self { client, token })
+        Ok(Self {
+            client,
+            token,
+            write,
+            rulesets,
+        })
     }
 }
 impl Api for Github {
@@ -103,11 +149,36 @@ impl Api for Github {
             path.starts_with('/') && !path.contains(".."),
             "invalid path"
         );
+        ensure!(
+            self.write || matches!(method, "GET" | "HEAD"),
+            "scan client only permits read requests"
+        );
+        let mut token = &self.token;
+        // GitHub accepts Organization Administration write for these reads.
+        // The separate credential is bound to this organization's ruleset GETs.
+        if let Some(scope) = &self.rulesets
+            && ruleset_read(method, path, &scope.api_path)
+        {
+            if scope.token.get().is_none() {
+                let value = broker_token(
+                    &self.client,
+                    &scope.broker_url,
+                    &json!({"permissions":{"organization_administration":"write"}}),
+                )
+                .context("request token for organization rulesets")?;
+                ensure!(!value.trim().is_empty(), "empty ruleset credential");
+                let _ = scope.token.set(value);
+            }
+            token = scope
+                .token
+                .get()
+                .context("missing organization ruleset credential")?;
+        }
         for attempt in 0..3 {
             let mut b = self
                 .client
                 .request(method.parse()?, format!("https://api.github.com{path}"))
-                .bearer_auth(self.token.trim())
+                .bearer_auth(token.trim())
                 .header("X-GitHub-Api-Version", "2026-03-10")
                 .header("Accept", "application/vnd.github+json");
             if let Some(data) = body {
@@ -151,4 +222,18 @@ impl Api for Github {
         }
         bail!("retry exhausted")
     }
+}
+
+#[test]
+fn ruleset_credential_is_limited_to_org_reads() {
+    let base = "/orgs/example/rulesets";
+    assert!(ruleset_read("GET", "/orgs/example/rulesets?page=1", base));
+    assert!(ruleset_read("GET", "/orgs/example/rulesets/123", base));
+    assert!(!ruleset_read("GET", "/orgs/other/rulesets", base));
+    assert!(!ruleset_read(
+        "GET",
+        "/orgs/example/rulesets/123/extra",
+        base
+    ));
+    assert!(!ruleset_read("POST", base, base));
 }

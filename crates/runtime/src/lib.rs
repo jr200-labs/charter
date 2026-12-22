@@ -140,12 +140,17 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
             live["id"] == id && live["archived"] == false,
             "repository changed"
         );
-        let effective = p.resolve(org, name, id, now())?;
+        let mut effective = p.resolve(org, name, id, now())?;
+        let unavailable_auto_merge = info["plan"]["name"] == "free"
+            && live["private"] == true
+            && live.get("allow_auto_merge").is_none()
+            && effective.settings.remove("allow_auto_merge").is_some();
         let start = changes.len();
         if let Some(publisher) = o.publishers.get(name) {
             release::inspect(api, &base, id, publisher, &mut changes)?;
         }
-        let delta = patch(&live, &effective)?;
+        let delta = patch(&live, &effective)
+            .with_context(|| format!("check repository settings for {org}/{name}"))?;
         let protected = o.protected.contains(name)
             || o.publishers.contains_key(name)
             || effective.exception_expired;
@@ -244,7 +249,7 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
                 }
             }
         }
-        let state = if unsupported {
+        let state = if unsupported || unavailable_auto_merge {
             "unsupported"
         } else if effective.exception_expired {
             "expired"
@@ -255,7 +260,7 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
         } else {
             "compliant"
         };
-        inventory.push(json!({"id":id,"name":name,"current":current,"effective":effective,"state":state,"pending":pending}));
+        inventory.push(json!({"id":id,"name":name,"current":current,"effective":effective,"state":state,"pending":pending,"unsupported_settings":if unavailable_auto_merge {vec!["allow_auto_merge"]} else {vec![]}}));
     }
     if filter.is_none() {
         for (name, publisher) in &o.publishers {
@@ -375,4 +380,59 @@ pub fn apply_until(
         "verification failed, re-plan"
     );
     Ok(after)
+}
+
+#[test]
+fn missing_auto_merge_is_only_unsupported_for_private_free_repositories() {
+    struct Fixture {
+        plan: &'static str,
+        private: bool,
+    }
+    impl Api for Fixture {
+        fn request(&self, method: &str, path: &str, _: Option<&Value>) -> Result<Value> {
+            assert_eq!(method, "GET");
+            match path.split('?').next().unwrap_or(path) {
+                "/orgs/example" => Ok(json!({"id":1,"plan":{"name":self.plan}})),
+                "/orgs/example/repos" => {
+                    Ok(json!([{"id":2,"name":"sample","owner":{"login":"example"}}]))
+                }
+                "/repos/example/sample" => Ok(
+                    json!({"id":2,"archived":false,"private":self.private,"delete_branch_on_merge":false}),
+                ),
+                _ => anyhow::bail!("unexpected request {path}"),
+            }
+        }
+    }
+    let policy = Policy::parse(br#"{"apiVersion":"charter/v1","defaults":{"repositories":{"allow_auto_merge":false,"delete_branch_on_merge":true}},"organisations":{"example":{"scope":"repository"}}}"#).unwrap();
+    let plan = scan(
+        &Fixture {
+            plan: "free",
+            private: true,
+        },
+        &policy,
+        "example",
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        plan["inventory"][0]["unsupported_settings"],
+        json!(["allow_auto_merge"])
+    );
+    assert_eq!(
+        plan["changes"][0]["payload"],
+        json!({"delete_branch_on_merge":true})
+    );
+    for fixture in [
+        Fixture {
+            plan: "free",
+            private: false,
+        },
+        Fixture {
+            plan: "team",
+            private: true,
+        },
+    ] {
+        let error = scan(&fixture, &policy, "example", None).unwrap_err();
+        assert!(format!("{error:#}").contains("missing allow_auto_merge"));
+    }
 }
