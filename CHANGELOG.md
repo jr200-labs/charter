@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.4.0](https://github.com/jr200-labs/charter/compare/charter-v0.3.0...charter-v0.4.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* separate post-quantum registry and recovery keys from Flux
+
+### Features
+
+* separate post-quantum registry and recovery keys from Flux ([40d371b](https://github.com/jr200-labs/charter/commit/40d371bc4de907c52eb03a609783f3b5cae01158))
+
 ## [0.3.0](https://github.com/jr200-labs/charter/compare/charter-v0.2.5...charter-v0.3.0) (2026-12-22)
 
 
