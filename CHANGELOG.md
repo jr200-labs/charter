@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.3](https://github.com/jr200-labs/charter/compare/charter-v0.5.2...charter-v0.5.3) (2026-12-22)
+
+
+### Bug Fixes
+
+* handle unsupported scan settings and organization ruleset reads ([e29b7f2](https://github.com/jr200-labs/charter/commit/e29b7f25b4240a9d920ce5da7fcae575e236e642))
+* handle unsupported scan settings and organization ruleset reads ([d319dbc](https://github.com/jr200-labs/charter/commit/d319dbca708fa9c927669632f5d9351d278bdc6c))
+* tell bootstrap users to merge the configuration PR ([224fb74](https://github.com/jr200-labs/charter/commit/224fb74eab78339f0b81788c12a3713447aff8df))
+* tell bootstrap users to merge the configuration PR ([d71fa41](https://github.com/jr200-labs/charter/commit/d71fa4175814893bca09bd9b91b5a510bdbc6405))
+
 ## [0.5.2](https://github.com/jr200-labs/charter/compare/charter-v0.5.1...charter-v0.5.2) (2026-12-22)
 
 
