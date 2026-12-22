@@ -228,7 +228,7 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 </section>
 <section id="backups-and-key-changes" class="level3">
 <h3 class="anchored" data-anchor-id="backups-and-key-changes">Backups and key changes</h3>
-<p>If you configure <code>backup</code>, provision a versioned bucket first. Configure the AWS CLI locally and set <code>AWS_ENDPOINT_URL_S3</code> to the approved endpoint. Keep an independent copy and test <code>restore --snapshot VERSION</code> with a fresh archive path and the recovery key. Each upload reads back that version.</p>
+<p>Run <code>charter bootstrap backup</code> to refresh the encrypted archive on this computer. Keep a copy offline and store the recovery key separately. For recovery, pass the saved file with <code>--archive</code> and the matching key with <code>--identity</code>. Test restoration on a copy before retiring old keys.</p>
 <p>Use <code>adopt --app-id ID --signing-key PATH</code> for an existing registration. Select another brokered App with <code>--application SLUG</code>. Use <code>rotate</code> with the replacement key, <code>--app-id</code> and <code>--registry-revision</code> to replace a signing key. Coordinate <code>--webhook-file</code> with GitHub and test a signed delivery. Run <code>backup</code> before <code>rotate-clients</code> or <code>rotate-registry</code>. Resume an interrupted rotation with the same command and archive. Verify each consumer before revoking retired keys on GitHub.</p>
 </section>
 <section id="register-from-a-dashboard" class="level3">
