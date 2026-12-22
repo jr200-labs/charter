@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.2](https://github.com/jr200-labs/charter/compare/charter-v0.5.1...charter-v0.5.2) (2026-12-22)
+
+
+### Bug Fixes
+
+* recognize GitHub repository Actions Variables permissions ([f39e106](https://github.com/jr200-labs/charter/commit/f39e1063f9039f4577d406b9c4afca57b4294de2))
+* recognize GitHub repository Actions Variables permissions ([0dff9a1](https://github.com/jr200-labs/charter/commit/0dff9a182b3b503ca92a9659a8686ea75e647e00))
+
 ## [0.5.1](https://github.com/jr200-labs/charter/compare/charter-v0.5.0...charter-v0.5.1) (2026-12-22)
 
 
