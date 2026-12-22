@@ -1,6 +1,7 @@
 //! Local bootstrap runs before the hosted service exists. Keep the record on
 //! the operator's machine, even if a later step fails or setup is interrupted.
 use super::*;
+use charter_core::diagnostics;
 use std::{
     collections::BTreeMap,
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -120,6 +121,7 @@ impl Audit {
                 "charter_bootstrap_duration_seconds_total{{{labels}}} {seconds}"
             )?;
         }
+        write!(tmp, "{}", diagnostics::metrics())?;
         tmp.persist(self.directory.join("metrics.prom"))?;
         Ok(())
     }
@@ -127,7 +129,12 @@ impl Audit {
     pub fn measure<T>(&mut self, step: &'static str, f: impl FnOnce() -> Result<T>) -> Result<T> {
         let start = Instant::now();
         self.record(step, "started", start)?;
-        let result = f();
+        let result = diagnostics::local(
+            &self.trace,
+            self.sequence + 1,
+            self.directory.join("operations.jsonl"),
+            f,
+        );
         self.write(
             step,
             if result.is_ok() { "success" } else { "error" },
@@ -135,6 +142,12 @@ impl Audit {
             result.as_ref().err().map(reason),
         )?;
         result
+    }
+
+    pub fn run(&mut self, f: impl FnOnce(&mut Self) -> Result<Value>) -> Result<Value> {
+        let trace = self.trace.clone();
+        let path = self.directory.join("operations.jsonl");
+        diagnostics::local(&trace, 1, path, || f(self))
     }
 
     pub fn finish(&mut self, result: &Result<Value>) -> Result<()> {
@@ -182,6 +195,9 @@ fn audit_correlates_retries_without_recording_error_details() {
 
 // Classify failures without copying arbitrary error text, paths or request URLs.
 fn reason(error: &anyhow::Error) -> String {
+    if let Some(safe) = diagnostics::detail(error) {
+        return safe.to_string();
+    }
     if let Some(err) = error.downcast_ref::<reqwest::Error>() {
         if let Some(status) = err.status() {
             return format!("HTTP {}", status.as_u16());

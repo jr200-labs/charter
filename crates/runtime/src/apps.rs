@@ -5,6 +5,7 @@ use base64::{
     engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
 };
 use charter_core::apps::{Application, Installation, slug};
+use charter_core::diagnostics;
 use reqwest::{blocking::Client, redirect};
 use ring::{
     rand::{SecureRandom, SystemRandom},
@@ -43,16 +44,16 @@ pub fn convert(
     key: &age::pq::Recipient,
 ) -> Result<Vec<u8>> {
     ensure!(valid(code) && code.len() <= 256, "invalid code");
-    let v: Value = client()?
-        .post(format!(
-            "https://api.github.com/app-manifests/{code}/conversions"
-        ))
-        .send()
-        .map_err(|_| anyhow::anyhow!("conversion unavailable"))?
-        .error_for_status()
-        .map_err(|_| anyhow::anyhow!("conversion rejected"))?
-        .json()
-        .map_err(|_| anyhow::anyhow!("invalid conversion response"))?;
+    let v: Value = diagnostics::observe("github_manifest_conversion", None, || {
+        Ok(client()?
+            .post(format!(
+                "https://api.github.com/app-manifests/{code}/conversions"
+            ))
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.json())
+            .map_err(charter_github::transport)?)
+    })?;
     seal(a, name, &v, key)
 }
 /// Authenticate the proposed signing key before persisting an adoption or rotation.
@@ -237,7 +238,14 @@ pub fn audit(api: &dyn Api, p: &Policy, org: &str) -> Result<Vec<Value>> {
 fn github(c: &Client, path: &str, token: &str, post: bool) -> Result<Value> {
     let url = format!("https://api.github.com{path}");
     let req = if post { c.post(url) } else { c.get(url) };
-    Ok(req.bearer_auth(token).send()?.error_for_status()?.json()?)
+    diagnostics::observe("github_app_api", None, || {
+        Ok(req
+            .bearer_auth(token)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.json())
+            .map_err(charter_github::transport)?)
+    })
 }
 fn live_app(
     a: &Application,
@@ -398,20 +406,23 @@ pub fn registry(endpoint: &str, token: &str, name: &str, message: Value) -> Resu
             && url.fragment().is_none(),
         "invalid registry address"
     );
-    Ok(Client::builder()
-        .no_proxy()
-        .redirect(redirect::Policy::none())
-        .timeout(Duration::from_secs(90))
-        .build()?
-        .post(format!(
-            "{}/v1/registrations/{name}",
-            endpoint.trim_end_matches('/')
-        ))
-        .bearer_auth(token.trim())
-        .json(&message)
-        .send()?
-        .error_for_status()?
-        .json()?)
+    diagnostics::observe("keymint_registration", None, || {
+        Ok(Client::builder()
+            .no_proxy()
+            .redirect(redirect::Policy::none())
+            .timeout(Duration::from_secs(90))
+            .build()?
+            .post(format!(
+                "{}/v1/registrations/{name}",
+                endpoint.trim_end_matches('/')
+            ))
+            .bearer_auth(token.trim())
+            .json(&message)
+            .send()
+            .and_then(|r| r.error_for_status())
+            .and_then(|r| r.json())
+            .map_err(charter_github::transport)?)
+    })
 }
 pub fn hosted(name: &str, message: Value) -> Result<Value> {
     registry(

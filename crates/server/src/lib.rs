@@ -1,6 +1,6 @@
 pub mod bootstrap;
 use anyhow::{Context, Result, ensure};
-use charter_core::Policy;
+use charter_core::{Policy, diagnostics};
 use charter_github::Github;
 use charter_runtime::apps;
 use charter_runtime::{apply, now, public, scan, store::Store};
@@ -203,14 +203,44 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
                 .and_then(|api| charter_runtime::apply_until(&api, p, org, None, id, false, until));
             s.record(
                 org,
-                if res.is_ok() { "applied" } else { "failed" },
-                &json!({"id":id,"approval":v["approval"]}),
+                if res.is_ok() {
+                    "applied"
+                } else {
+                    "apply_failed"
+                },
+                &json!({"id":id, "trace_id":diagnostics::trace_id(),
+                        "failure":res.as_ref().err().map(diagnostics::failure)}),
             )?;
             Ok(public(&res?))
         }
         _ => anyhow::bail!("request denied"),
     }
 }
+fn route(r: &Request) -> &'static str {
+    let path = r.url().split('?').next().unwrap_or("");
+    match path {
+        "/healthz" => "health",
+        "/webhook" => "webhook",
+        "/registration/callback" => "registration_callback",
+        "/v1/register" => "registration_start",
+        "/v1/connect" => "registration_connect",
+        "/v1/organisations" => "list_organisations",
+        _ => match path
+            .strip_prefix("/v1/")
+            .and_then(|p| p.split_once('/'))
+            .map(|(_, a)| a)
+        {
+            Some("runs") => "scan_history",
+            Some("refresh") => "refresh",
+            Some("apply") => "apply",
+            Some("plan") => "plan",
+            Some("cancel") => "cancel",
+            Some("applications") => "applications",
+            _ => "request",
+        },
+    }
+}
+
 pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
     let started = now();
     let mut s = Store::open(&db)?;
@@ -232,7 +262,9 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
             }
             if let Some(org) = queue.take()? {
                 let _guard = worker.lock().unwrap();
-                let result = (|| -> Result<Value> {
+                let mut trace_id = None;
+                let result = diagnostics::observe("scan", Some(&org), || -> Result<Value> {
+                    trace_id = diagnostics::trace_id();
                     let o = policy
                         .organisations
                         .get(&org)
@@ -258,15 +290,21 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                         );
                     }
                     Ok(plan)
-                })();
+                });
                 match result {
-                    Ok(v) => {
+                    Ok(mut v) => {
+                        v["trace_id"] = json!(trace_id);
                         queue.record(&org, "scanned", &v)?;
-                        queue.finish(&org)?
+                        queue.finish(&org)?;
                     }
                     Err(e) => {
-                        eprintln!("scan {org}: {e}");
-                        queue.record(&org, "failed", &Value::Null)?
+                        queue.record(
+                            &org,
+                            "failed",
+                            &json!({
+                                "trace_id": trace_id, "failure": diagnostics::failure(&e)
+                            }),
+                        )?;
                     }
                 }
             } else {
@@ -284,6 +322,7 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                     if writes() { "enforce" } else { "observe" }
                 );
                 text.push_str(&format!("charter_started_seconds {started}\n"));
+                text.push_str(&diagnostics::metrics());
                 for org in p.organisations.keys() {
                     text.push_str(&s.metrics(org)?);
                 }
@@ -295,22 +334,37 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
             } else {
                 None
             };
-            let result = if r.url().ends_with("/apply") && _guard.is_none() {
-                Err(anyhow::anyhow!("busy"))
-            } else {
-                handle(&mut r, &p, &mut s)
-            };
+            let operation = route(&r);
+            let result = diagnostics::observe(operation, None, || {
+                if r.url().ends_with("/apply") && _guard.is_none() {
+                    Err(
+                        diagnostics::Failure::new("busy", "another scan or apply is running")
+                            .into(),
+                    )
+                } else {
+                    handle(&mut r, &p, &mut s)
+                }
+            });
             let (code, v) = match result {
                 Ok(v) => (200, v),
                 Err(_) => (403, json!({"error":"request_denied_or_unavailable"})),
             };
-            let _ = r.respond(
+            if r.respond(
                 Response::from_string(v.to_string())
                     .with_status_code(code)
                     .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
                     .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap())
                     .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
-            );
+            )
+            .is_err()
+            {
+                let _: Result<()> = diagnostics::observe("http_response", None, || {
+                    Err(
+                        diagnostics::Failure::new("response_failed", "could not send response")
+                            .into(),
+                    )
+                });
+            }
         }
     }
 }

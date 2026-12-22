@@ -1,5 +1,6 @@
 //! Policy resolution has no network or storage dependencies.
 pub mod apps;
+pub mod diagnostics;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -253,7 +254,7 @@ pub fn patch(actual: &Value, e: &Effective) -> Result<Value> {
     for (k, v) in &e.settings {
         let x = actual[k]
             .as_bool()
-            .with_context(|| format!("missing {k}"))?;
+            .ok_or_else(|| diagnostics::Failure::new("missing_setting", format!("missing {k}")))?;
         if x != *v {
             delta[k] = json!(v)
         }

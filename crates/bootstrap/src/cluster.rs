@@ -428,6 +428,7 @@ impl Cluster<'_> {
                 "/api/v1/namespaces/{}/services/http:{}:http/proxy/metrics",
                 t.namespace, t.deployment
             );
+            let mut reason = "service_proxy_unavailable";
             let mut scan_status = "Metrics unavailable through the service proxy".to_owned();
             for _ in 0..60 {
                 if let Ok(bytes) = self.kubectl(&["get", "--raw", &path], None) {
@@ -451,19 +452,21 @@ impl Cluster<'_> {
                         return Ok(());
                     }
                     scan_status = if loaded {
+                        reason = "scans_incomplete";
                         format!("Awaiting successful scans for {}", pending.join(", "))
                     } else {
+                        reason = "policy_revision_not_loaded";
                         "Charter metrics do not show the expected policy revision and mode".into()
                     };
                 }
                 std::thread::sleep(std::time::Duration::from_secs(5));
             }
-            bail!(
+            return Err(anyhow::Error::new(charter_core::diagnostics::Failure::new(
+                reason, reason.replace('_', " "),
+            )).context(format!(
                 "Registration complete. {scan_status}. Check Charter scan history or run kubectl --context {} -n {} logs deployment/{} for the failing operation.",
-                self.0.context,
-                t.namespace,
-                t.deployment
-            );
+                self.0.context, t.namespace, t.deployment
+            )));
         }
         Ok(())
     }

@@ -1,6 +1,9 @@
 //! A fresh credential is obtained for each scan, never stored in the plan.
 use anyhow::{Context, Result, bail, ensure};
-use charter_core::valid;
+use charter_core::{
+    diagnostics::{self, Failure},
+    valid,
+};
 use reqwest::{blocking::Client, redirect::Policy};
 use serde_json::{Value, json};
 use std::{cell::OnceCell, env, fs, time::Duration};
@@ -40,19 +43,60 @@ struct RulesetCredential {
     token: OnceCell<String>,
 }
 
+/// Strip URLs and response bodies from transport failures before diagnostics.
+pub fn transport(error: reqwest::Error) -> Failure {
+    if let Some(status) = error.status() {
+        return Failure::new("http_status", format!("HTTP {}", status.as_u16()));
+    }
+    if error.is_timeout() {
+        Failure::new("timeout", "upstream request timed out")
+    } else if error.is_decode() {
+        Failure::new("invalid_response", "invalid upstream response")
+    } else if error.is_connect() {
+        Failure::new("connection", "upstream connection failed")
+    } else {
+        Failure::new("transport", "upstream request failed")
+    }
+}
+
 fn broker_token(client: &Client, url: &str, scope: &Value) -> Result<String> {
-    let sa = fs::read_to_string(env::var("CHARTER_IDENTITY_FILE")?)?;
-    let answer: Value = client
-        .post(url)
-        .bearer_auth(sa.trim())
-        .json(scope)
-        .send()?
-        .error_for_status()?
-        .json()?;
-    Ok(answer["token"]
-        .as_str()
-        .context("missing installation credential")?
-        .to_owned())
+    diagnostics::observe("keymint_token", None, || {
+        let sa = fs::read_to_string(env::var("CHARTER_IDENTITY_FILE")?)?;
+        let response = client
+            .post(url)
+            .bearer_auth(sa.trim())
+            .json(scope)
+            .send()
+            .map_err(transport)?;
+        if response.status().as_u16() == 422 {
+            // Only the fixed protocol code is diagnostic. The body is never recorded.
+            let body =
+                serde_json::from_reader::<_, Value>(std::io::Read::take(response, 8192)).ok();
+            let denied = body.is_some_and(|v| v["code"] == "github_permissions_not_granted");
+            return Err(if denied {
+                Failure::new(
+                    "github_permissions_not_granted",
+                    "Keymint HTTP 422: GitHub rejected the requested installation permissions",
+                )
+            } else {
+                Failure::new("http_status", "Keymint HTTP 422")
+            }
+            .into());
+        }
+        let answer: Value = response
+            .error_for_status()
+            .and_then(|r| r.json())
+            .map_err(transport)?;
+        Ok(answer["token"]
+            .as_str()
+            .ok_or_else(|| {
+                Failure::new(
+                    "missing_credential",
+                    "Keymint response omitted the installation token",
+                )
+            })?
+            .to_owned())
+    })
 }
 
 fn ruleset_read(method: &str, path: &str, base: &str) -> bool {
@@ -145,6 +189,20 @@ impl Github {
 }
 impl Api for Github {
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+        diagnostics::observe(
+            if method == "GET" {
+                "github_read"
+            } else {
+                "github_write"
+            },
+            None,
+            || self.exchange(method, path, body),
+        )
+    }
+}
+
+impl Github {
+    fn exchange(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
         ensure!(
             path.starts_with('/') && !path.contains(".."),
             "invalid path"
@@ -184,16 +242,14 @@ impl Api for Github {
             if let Some(data) = body {
                 b = b.json(data);
             }
-            let r = b.send()?;
+            let r = b.send().map_err(transport)?;
             let code = r.status();
             let id = r
                 .headers()
                 .get("x-github-request-id")
                 .and_then(|s| s.to_str().ok())
+                .filter(|s| s.len() <= 80 && s.bytes().all(|b| b.is_ascii_hexdigit() || b == b':'))
                 .unwrap_or("-");
-            if method != "GET" {
-                eprintln!("github {method} {path} {code} request={id}");
-            }
             if method == "GET"
                 && code.as_u16() == 404
                 && (path.ends_with("/immutable-releases") || path.contains("/actions/variables/"))
@@ -204,7 +260,7 @@ impl Api for Github {
                 return if code.as_u16() == 204 {
                     Ok(Value::Null)
                 } else {
-                    Ok(r.json()?)
+                    Ok(r.json().map_err(transport)?)
                 };
             }
             if method == "GET" && attempt < 2 && (code.is_server_error() || code.as_u16() == 429) {
@@ -218,7 +274,14 @@ impl Api for Github {
                     continue;
                 }
             }
-            bail!("GitHub {method} {path} returned {code} request={id}")
+            return Err(Failure::new(
+                "github_http_status",
+                format!(
+                    "GitHub {method} {} returned {code} request={id}",
+                    path.split('?').next().unwrap_or("")
+                ),
+            )
+            .into());
         }
         bail!("retry exhausted")
     }
