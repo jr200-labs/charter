@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.1](https://github.com/jr200-labs/charter/compare/charter-v0.5.0...charter-v0.5.1) (2026-12-22)
+
+
+### Features
+
+* add an interactive reset for unfinished controller setup ([14cf9d2](https://github.com/jr200-labs/charter/commit/14cf9d24076cb60d9123338ca41ba0d93bc9bbc5))
+* add an interactive reset for unfinished controller setup ([abdf88e](https://github.com/jr200-labs/charter/commit/abdf88e07174ca015fcd414b49c9682b16ad5921))
+
 ## [0.5.0](https://github.com/jr200-labs/charter/compare/charter-v0.4.0...charter-v0.5.0) (2026-12-22)
 
 
