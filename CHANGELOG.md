@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/jr200-labs/charter/compare/charter-v0.4.0...charter-v0.5.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* keep bootstrap recovery archives local and remove S3 support
+
+### Features
+
+* keep bootstrap recovery archives local and remove S3 support ([7abacb2](https://github.com/jr200-labs/charter/commit/7abacb296cdb6c19934ab615aea81f3108c2daaa))
+* keep bootstrap recovery archives local and remove S3 support ([d5cf5bf](https://github.com/jr200-labs/charter/commit/d5cf5bf944824cbbeed1f957d02f90104f4fe98a))
+
 ## [0.4.0](https://github.com/jr200-labs/charter/compare/charter-v0.3.0...charter-v0.4.0) (2026-12-22)
 
 
