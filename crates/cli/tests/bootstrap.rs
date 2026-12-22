@@ -9,7 +9,8 @@ fn review_and_resume_without_mutating_the_cluster() {
             "gh",
             r#"case "$*" in
             "api repos/example/operations/commits/main") echo '{"sha":"abcdef"}';;
-            *contents/examples/apps.yaml?ref=abcdef) cat policy;;
+            *contents/examples/declarations.yaml?ref=abcdef) cat policy;;
+            *contents/examples/registrations.lock.json?ref=abcdef) echo '{}';;
             *contents/bootstrap/charter.yaml) cat config;;
             *) exit 1;;
         esac"#,
@@ -34,7 +35,7 @@ fn review_and_resume_without_mutating_the_cluster() {
     .unwrap();
     fs::write(
         root.join("policy"),
-        include_bytes!("../../../examples/apps.yaml"),
+        include_bytes!("../../../examples/declarations.yaml"),
     )
     .unwrap();
     let run = |action: &str, ctx: &str| {

@@ -40,7 +40,9 @@ impl Github {
         let mut scope = json!({});
         if let Some(app) = &policy.controller_app {
             ensure!(
-                config.installation_id.is_some(),
+                policy.applications[app].installations[org]
+                    .installation_id
+                    .is_some(),
                 "controller installation not verified"
             );
             let mut permissions = policy.applications[app].permissions.clone();
@@ -65,9 +67,18 @@ impl Github {
             .user_agent("charter")
             .build()?;
         let token = if let Ok(url) = env::var("CHARTER_BROKER") {
+            let alias = policy
+                .controller_app
+                .as_ref()
+                .and_then(|app| {
+                    policy.applications[app].installations[org]
+                        .broker_alias
+                        .as_ref()
+                })
+                .context("missing broker alias")?;
             let sa = fs::read_to_string(env::var("CHARTER_IDENTITY_FILE")?)?;
             let answer: Value = client
-                .post(format!("{}/token/charter-{org}", url.trim_end_matches('/')))
+                .post(format!("{}/token/{alias}", url.trim_end_matches('/')))
                 .bearer_auth(sa.trim())
                 .json(&scope)
                 .send()?

@@ -29,45 +29,120 @@ pub fn read(repo: &str, path: &str, revision: Option<&str>) -> Result<Vec<u8>> {
         None,
     )
 }
-fn patch(raw: &[u8], name: &str, report: &Value) -> Result<Value> {
-    let mut doc: Value = serde_yaml_ng::from_slice(raw)?;
-    let app = &mut doc["applications"][name];
-    ensure!(
-        app["app_id"].is_null() || app["app_id"] == report["app_id"],
-        "different app"
-    );
-    app["app_id"] = report["app_id"].clone();
-    app["client_id"] = report["client_id"].clone();
-    for i in report["installations"]
+fn outputs(c: &Config, raw: &[u8], lock: &[u8], name: &str, report: &Value) -> Result<Vec<Value>> {
+    let doc: Value = serde_yaml_ng::from_slice(raw)?;
+    let key = doc["applications"]
+        .as_object()
+        .context("applications")?
+        .iter()
+        .find(|(_, v)| v["slug"] == name)
+        .context("unknown app")?
+        .0;
+    let mut ids: render::Lock = serde_json::from_slice(lock)?;
+    let mut binding = render::Binding {
+        slug: name.into(),
+        owner: doc["applications"][key]["owner"]
+            .as_str()
+            .context("owner")?
+            .into(),
+        app_id: report["app_id"].as_u64().context("app id")?,
+        client_id: Some(report["client_id"].as_str().context("client id")?.into()),
+        owner_id: Some(report["owner_id"].as_u64().context("owner id")?),
+        installations: Default::default(),
+        accounts: Default::default(),
+    };
+    for row in report["installations"]
         .as_array()
         .context("installations")?
     {
-        let org = i["organisation"].as_str().context("org")?;
-        ensure!(
-            doc["applications"][name]["installations"][org].is_object(),
-            "unexpected organisation"
+        let org = row["organisation"]
+            .as_str()
+            .context("organisation")?
+            .to_owned();
+        binding.accounts.insert(
+            org.clone(),
+            row["account_id"].as_u64().context("account id")?,
         );
-        for field in [
-            &doc["applications"][name]["installations"][org]["installation_id"],
-            &doc["organisations"][org]["installation_id"],
-        ] {
-            ensure!(
-                field.is_null() || field == &i["installation_id"],
-                "installation changed"
-            );
-        }
-        doc["applications"][name]["installations"][org]["installation_id"] =
-            i["installation_id"].clone();
-        doc["organisations"][org]["installation_id"] = i["installation_id"].clone();
+        ensure!(
+            binding
+                .installations
+                .insert(
+                    org,
+                    row["installation_id"].as_u64().context("installation id")?
+                )
+                .is_none(),
+            "duplicate installation"
+        );
     }
-    Ok(doc)
+    ensure!(
+        binding.installations.len()
+            == doc["applications"][key]["installations"]
+                .as_object()
+                .context("targets")?
+                .len(),
+        "incomplete installations"
+    );
+    if let Some(old) = ids.get(key) {
+        ensure!(
+            old.app_id == binding.app_id
+                && old.slug == name
+                && old.owner == binding.owner
+                && old
+                    .client_id
+                    .as_ref()
+                    .is_none_or(|id| Some(id) == binding.client_id.as_ref())
+                && old.owner_id.is_none_or(|id| Some(id) == binding.owner_id)
+                && old
+                    .installations
+                    .iter()
+                    .all(|(org, id)| binding.installations.get(org) == Some(id))
+                && old
+                    .accounts
+                    .iter()
+                    .all(|(org, id)| binding.accounts.get(org) == Some(id)),
+            "registration changed"
+        );
+    }
+    ids.insert(key.clone(), binding);
+    let lock = pretty(&serde_json::to_value(ids)?)?;
+    let runtime = pretty(&render(raw, lock.as_bytes())?)?;
+    let policy = Policy::parse(runtime.as_bytes())?;
+    let mut files = vec![
+        json!({"path":c.registrations,"contents":STANDARD.encode(lock)}),
+        json!({"path":c.runtime_policy,"contents":STANDARD.encode(runtime)}),
+    ];
+    for i in &c.inventories {
+        files.push(
+            json!({"path":i.path,"contents":STANDARD.encode(pretty(&policy.inventory(&i.org)?)?)}),
+        );
+    }
+    Ok(files)
+}
+fn matches(c: &Config, sha: &str, files: &[Value]) -> Result<bool> {
+    for file in files {
+        if STANDARD.encode(read(
+            &c.repository,
+            file["path"].as_str().context("output path")?,
+            Some(sha),
+        )?) != file["contents"]
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 fn pretty(v: &Value) -> Result<String> {
     Ok(serde_json::to_string_pretty(v)? + "\n")
 }
-pub fn propose(c: &Config, rev: &str, raw: &[u8], name: &str, report: &Value) -> Result<String> {
-    let content = pretty(&patch(raw, name, report)?)?;
-    let policy = Policy::parse(content.as_bytes())?;
+pub fn propose(
+    c: &Config,
+    rev: &str,
+    raw: &[u8],
+    lock: &[u8],
+    name: &str,
+    report: &Value,
+) -> Result<String> {
+    let files = outputs(c, raw, lock, name, report)?;
     let branch = format!("feat/charter-{}-{}", name, report["app_id"]);
     let base = format!("repos/{}", c.repository);
     let url = format!(
@@ -76,19 +151,8 @@ pub fn propose(c: &Config, rev: &str, raw: &[u8], name: &str, report: &Value) ->
         branch,
         c.branch
     );
-    if let Some(pr) = api(&url, None)?
-        .as_array()
-        .context("pull requests")?
-        .first()
-    {
-        return Ok(pr["html_url"].as_str().context("pull request URL")?.into());
-    }
-    let mut files = vec![json!({"path":c.policy,"contents":STANDARD.encode(content.as_bytes())})];
-    if let Some(i) = &c.inventory {
-        files.push(
-            json!({"path":i.path,"contents":STANDARD.encode(pretty(&policy.inventory(&i.org)?)?)}),
-        );
-    }
+    let open = api(&url, None)?;
+    let pr = open.as_array().context("pull requests")?.first();
     ensure!(revision(c)? == rev, "base changed, resume to review");
     let refs = api(&format!("{base}/git/matching-refs/heads/{branch}"), None)?;
     let reference = format!("refs/heads/{branch}");
@@ -97,6 +161,16 @@ pub fn propose(c: &Config, rev: &str, raw: &[u8], name: &str, report: &Value) ->
         .context("branches")?
         .iter()
         .find(|v| v["ref"] == reference);
+    if let Some(pr) = pr {
+        ensure!(
+            pr["base"]["sha"] == rev
+                && pr["head"]["repo"]["full_name"] == c.repository
+                && existing.is_some_and(
+                    |r| r["object"]["sha"] == pr["head"]["sha"] && r["object"]["sha"] != rev
+                ),
+            "stale proposal"
+        );
+    }
     if existing.is_none() {
         api(
             &format!("{base}/git/refs"),
@@ -118,22 +192,18 @@ pub fn propose(c: &Config, rev: &str, raw: &[u8], name: &str, report: &Value) ->
         let comparison = api(&format!("{base}/compare/{rev}...{sha}"), None)?;
         let changed = comparison["files"].as_array().context("changed files")?;
         ensure!(
-            !changed.is_empty() && changed.len() <= files.len(),
-            "branch conflict"
+            comparison["behind_by"] == 0
+                && !changed.is_empty()
+                && changed.len() <= files.len()
+                && changed.iter().all(|v| matches!(
+                    v["status"].as_str(),
+                    Some("added" | "modified")
+                ) && files.iter().any(|f| f["path"] == v["filename"]))
+                && matches(c, sha, &files)?,
+            "proposal differs from expected output"
         );
-        for change in changed {
-            let file = files
-                .iter()
-                .find(|f| f["path"] == change["filename"])
-                .context("unrelated changes")?;
-            ensure!(
-                STANDARD.encode(read(
-                    &c.repository,
-                    file["path"].as_str().unwrap(),
-                    Some(sha)
-                )?) == file["contents"],
-                "branch changed"
-            );
+        if let Some(pr) = pr {
+            return Ok(pr["html_url"].as_str().context("pull request URL")?.into());
         }
     }
     let pr = api(
@@ -144,31 +214,45 @@ pub fn propose(c: &Config, rev: &str, raw: &[u8], name: &str, report: &Value) ->
     )?;
     Ok(pr["html_url"].as_str().context("pull request URL")?.into())
 }
-pub fn wait(c: &Config, name: &str, report: &Value) -> Result<bool> {
+pub fn verified(
+    c: &Config,
+    rev: &str,
+    raw: &[u8],
+    lock: &[u8],
+    name: &str,
+    report: &Value,
+) -> Result<bool> {
+    matches(c, rev, &outputs(c, raw, lock, name, report)?)
+}
+pub fn wait(c: &Config, raw: &[u8], lock: &[u8], name: &str, report: &Value) -> Result<bool> {
+    let files = outputs(c, raw, lock, name, report)?;
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_secs(15));
-        let raw = read(&c.repository, &c.policy, Some(&revision(c)?))?;
-        if patch(&raw, name, report)? == serde_yaml_ng::from_slice::<Value>(&raw)? {
+        let rev = revision(c)?;
+        ensure!(
+            read(&c.repository, &c.policy, Some(&rev))? == raw,
+            "declarations changed, review again"
+        );
+        if matches(c, &rev, &files)? {
             return Ok(true);
         }
     }
     Ok(false)
 }
 #[test]
-fn refuse_unlisted_target_and_preserve_other_settings() {
-    let raw = include_bytes!("../../../examples/apps.yaml");
-    let mut report = json!({"app_id":1,"client_id":"example","installations":[{"organisation":"unknown","installation_id":2}]});
-    assert!(patch(raw, "example-governor", &report).is_err());
+fn bind_verified_targets_once() {
+    let c: Config =
+        serde_yaml_ng::from_slice(include_bytes!("../../../examples/bootstrap.yaml")).unwrap();
+    let raw = include_bytes!("../../../examples/declarations.yaml");
+    let mut report = json!({"owner_id":4,"app_id":1,"client_id":"example","installations":[{"organisation":"unknown","installation_id":2,"account_id":4}]});
+    let build = |lock: &[u8], v: &Value| outputs(&c, raw, lock, "example-governor", v);
+    assert!(build(b"{}", &report).is_err());
     report["installations"][0]["organisation"] = json!("example");
-    let updated = patch(raw, "example-governor", &report).unwrap();
-    assert_eq!(updated["organisations"]["example"]["installation_id"], 2);
-    assert_eq!(
-        patch(
-            &serde_json::to_vec(&updated).unwrap(),
-            "example-governor",
-            &report
-        )
-        .unwrap(),
-        updated
-    );
+    let files = build(b"{}", &report).unwrap();
+    let lock = STANDARD
+        .decode(files[0]["contents"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(files, build(&lock, &report).unwrap());
+    report["installations"][0]["account_id"] = json!(7);
+    assert!(build(&lock, &report).is_err());
 }

@@ -1,8 +1,13 @@
 //! Local setup coordinates existing tools. Declarative inputs never supply commands.
 mod audit;
+mod backup;
 mod cluster;
+mod release;
+mod rotation;
 use std::time::Instant;
 mod git;
+mod render;
+pub use render::{registry_apps, render};
 mod wizard;
 use age::{
     secrecy::{ExposeSecret, SecretString},
@@ -25,6 +30,18 @@ use std::{
 pub struct Args {
     #[command(subcommand)]
     action: Action,
+    /// Register a declared additional broker-managed application.
+    #[arg(long, global = true)]
+    application: Option<String>,
+    /// Verified GitHub App ID for adoption or signer rotation.
+    #[arg(long, global = true)]
+    app_id: Option<u64>,
+    #[arg(long, global = true)]
+    signing_key: Option<PathBuf>,
+    #[arg(long, global = true)]
+    webhook_file: Option<PathBuf>,
+    #[arg(long, global = true)]
+    registry_revision: Option<u64>,
     /// Read the definition directly from an owner/repository on GitHub.
     #[arg(long, global = true)]
     repo: Option<String>,
@@ -37,6 +54,9 @@ pub struct Args {
     identity: Option<PathBuf>,
     #[arg(long, global = true)]
     archive: Option<PathBuf>,
+    /// Restore this verified remote version without overwriting a local archive.
+    #[arg(long, global = true)]
+    snapshot: Option<String>,
     #[arg(long, global = true)]
     non_interactive: bool,
     /// Approve the displayed plan without opening the local confirmation page.
@@ -63,17 +83,28 @@ enum Action {
     Restore,
     /// Refresh encrypted registrations in the recovery archive.
     Backup,
+    /// Bind an existing GitHub App with a locally supplied key.
+    Adopt,
+    /// Replace an existing signing key using a checked registry revision.
+    Rotate,
+    /// Re-encrypt all broker registrations using a new identity.
+    RotateRegistry,
+    /// Replace the service access tokens on all declared clients.
+    RotateClients,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Config {
     version: u8,
+    cli_tag: String,
     repository: String,
     branch: String,
     context: String,
     policy: String,
     #[serde(default)]
-    inventory: Option<Inventory>,
+    inventories: Vec<Inventory>,
+    registrations: String,
+    runtime_policy: String,
     recovery_recipient: String,
     registry: Registry,
     #[serde(default)]
@@ -84,8 +115,8 @@ struct Config {
     #[serde(default)]
     handover: Option<String>,
     audit: Option<Target>,
-    #[serde(default)]
-    managed_apps: Vec<String>,
+    release: Option<release::Release>,
+    backup: Option<backup::Backup>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -134,13 +165,26 @@ fn repository(repo: &str) -> bool {
 impl Config {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 1
+            self.version == 2
                 && repository(&self.repository)
                 && safe_path(&self.policy)
                 && safe_path(&self.branch)
                 && !self.context.is_empty()
                 && !self.context.starts_with('-'),
             "invalid bootstrap target"
+        );
+        if let Some(b) = &self.backup {
+            b.validate()?;
+        }
+        if let Some(r) = &self.release {
+            r.validate(self)?;
+        }
+        ensure!(
+            self.cli_tag.starts_with("charter-v")
+                && std::env::var("CHARTER_RELEASE_TAG")
+                    .ok()
+                    .is_none_or(|v| v == self.cli_tag),
+            "setup binary differs from the reviewed release"
         );
         apps::recipient(&self.recovery_recipient)?;
         let r = &self.registry;
@@ -178,9 +222,18 @@ impl Config {
                 "invalid Flux inputs"
             )
         }
-        if let Some(i) = &self.inventory {
+        let mut paths = std::collections::BTreeSet::from([
+            &self.policy,
+            &self.runtime_policy,
+            &self.registrations,
+        ]);
+        ensure!(
+            paths.len() == 3 && paths.iter().all(|p| safe_path(p)),
+            "invalid policy paths"
+        );
+        for i in &self.inventories {
             ensure!(
-                slug(&i.org) && safe_path(&i.path) && i.path != self.policy,
+                slug(&i.org) && safe_path(&i.path) && paths.insert(&i.path),
                 "invalid inventory"
             )
         }
@@ -218,6 +271,8 @@ fn command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
 }
 #[derive(Serialize, Deserialize)]
 struct Recovery {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rotation: Option<rotation::Rotation>,
     target: String,
     cluster_uid: String,
     identity: String,
@@ -237,6 +292,7 @@ impl Recovery {
             approval: apps::nonce()?,
             registration: apps::nonce()?,
             bundles: Default::default(),
+            rotation: None,
         })
     }
     fn key(&self) -> Result<Identity> {
@@ -342,24 +398,61 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         Ok(c)
     })?;
     let revision = audit.measure("revision", || git::revision(&c))?;
-    let raw = audit.measure("policy", || {
-        git::read(&c.repository, &c.policy, Some(&revision))
+    let (raw, lock) = audit.measure("policy", || {
+        Ok((
+            git::read(&c.repository, &c.policy, Some(&revision))?,
+            git::read(&c.repository, &c.registrations, Some(&revision))?,
+        ))
     })?;
-    let policy = Policy::parse(&raw)?;
-    let name = policy
+    let runtime = render(&raw, &lock)?;
+    let policy = Policy::parse(&serde_json::to_vec(&runtime)?)?;
+    let controller = policy
         .controller_app
         .as_deref()
         .context("controller_app required")?;
-    let app = &policy.applications[name];
+    let name = args.application.as_deref().unwrap_or(controller);
+    let app = policy
+        .applications
+        .get(name)
+        .context("unknown application")?;
     ensure!(
-        app.webhook.is_some()
+        !app.external && app.installations.values().all(|i| i.broker_alias.is_some()),
+        "application requires declared broker aliases"
+    );
+    let primary = name == controller;
+    ensure!(
+        primary
+            || matches!(
+                args.action,
+                Action::Init | Action::Adopt | Action::Rotate | Action::Plan | Action::Status
+            ),
+        "select controller for recovery"
+    );
+    let importing = matches!(args.action, Action::Adopt | Action::Rotate);
+    ensure!(
+        importing == args.signing_key.is_some()
+            && importing == args.app_id.is_some()
+            && (args.action == Action::Rotate) == args.registry_revision.is_some()
+            && (args.webhook_file.is_none() || importing),
+        "adopt and rotate require --signing-key and --app-id, rotate also requires --registry-revision"
+    );
+
+    ensure!(
+        !primary
+            || app.webhook.is_some()
             || !c
                 .secrets
                 .iter()
                 .any(|d| d.fields.iter().any(|f| f == "webhook")),
         "webhook destination without a webhook"
     );
-    let target = hash(&(&c.repository, &c.branch, &c.context, name, &app.owner));
+    let target = hash(&(
+        &c.repository,
+        &c.branch,
+        &c.context,
+        controller,
+        &policy.applications[controller].owner,
+    ));
     audit.target(&target);
     let archive = args.archive.clone().unwrap_or(
         PathBuf::from(std::env::var("HOME")?).join(format!("charter-{}.age", &target[..16])),
@@ -367,13 +460,16 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     let cluster = cluster::Cluster(&c);
     let state = audit.measure("cluster_inspect", || cluster.inspect())?;
     let uid = state["uid"].as_str().context("missing cluster UID")?;
-    for other in &c.managed_apps {
-        ensure!(
-            policy.applications.get(other).is_some_and(|a| !a.external),
-            "unknown managed app"
-        );
-    }
-    let plan = json!({"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":c.managed_apps,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
+    let managed = policy
+        .applications
+        .iter()
+        .filter(|(slug, a)| {
+            slug.as_str() != controller
+                && a.installations.values().any(|i| i.broker_alias.is_some())
+        })
+        .map(|(s, _)| s.clone())
+        .collect::<Vec<_>>();
+    let plan = json!({"operation":format!("{:?}",args.action),"proposed_id":args.app_id,"registry_revision":args.registry_revision,"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":managed,"release":c.release,"backup":c.backup,"snapshot":args.snapshot,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
     if matches!(args.action, Action::Plan | Action::Status) {
         return Ok(plan);
     }
@@ -401,22 +497,42 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         let keys = SecretString::from(fs::read_to_string(&file)?);
         recovery_identity(keys.expose_secret(), &c.recovery_recipient)
     })?;
-    let lock = fs::OpenOptions::new()
+    let archive_lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
         .write(true)
         .open(archive.with_added_extension("lock"))?;
-    lock.try_lock().context("another setup is in progress")?;
+    archive_lock
+        .try_lock()
+        .context("another setup is in progress")?;
     ensure!(
         git::revision(&c)? == revision,
         "the reviewed branch changed, rerun setup"
     );
+    if let Some(b) = &c.backup {
+        audit.measure("backup_preflight", || b.preflight())?;
+    }
+    if let Some(version) = &args.snapshot {
+        ensure!(
+            args.action == Action::Restore && !archive.try_exists()?,
+            "remote restore requires restore and a new archive path"
+        );
+        audit.measure("download_snapshot", || {
+            c.backup
+                .as_ref()
+                .context("missing backup destination")?
+                .restore(&target, version, &archive, &recovery_key)
+        })?;
+    }
     let mut recovery = audit.measure("recovery_archive", || {
         let recovery = if archive.try_exists()? {
             Recovery::read(&archive, &recovery_key, &target)?
         } else {
             ensure!(
-                args.action == Action::Init && app.app_id.is_none() && state["identity"] == false,
+                primary
+                    && (args.action == Action::Adopt
+                        || args.action == Action::Init && app.app_id.is_none())
+                    && state["identity"] == false,
                 "supply the existing recovery archive"
             );
             let mut generated = Recovery::new(target)?;
@@ -430,6 +546,37 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         );
         Ok(recovery)
     })?;
+    let upload = |audit: &mut audit::Audit, recovery: &Recovery| -> Result<()> {
+        if let Some(b) = &c.backup {
+            audit
+                .measure("backup_verify", || b.upload(&recovery.target, &archive))
+                .context("backup pending, keep local archive and retry")?;
+        }
+        Ok(())
+    };
+    if recovery.rotating(&args.action)? {
+        let mut expected = managed.clone();
+        expected.push(name.to_string());
+        ensure!(
+            recovery.bundles.keys().all(|s| expected.contains(s)),
+            "unexpected registration in archive"
+        );
+        audit.measure("rotate_credentials", || {
+            recovery.rotate(&args.action, &cluster, name, |r| {
+                r.save(&archive, &c.recovery_recipient)?;
+                if let Some(b) = &c.backup {
+                    b.upload(&r.target, &archive)?;
+                }
+                Ok(())
+            })
+        })?;
+        return Ok(
+            json!({"status":"rotated","verify":"Check clients after volume refresh, then run repair"}),
+        );
+    }
+    if args.action != Action::Restore {
+        upload(audit, &recovery)?;
+    }
     let key = recovery.key()?;
     if args.action != Action::Backup {
         if c.flux.is_some() {
@@ -444,7 +591,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     eprintln!("Connecting to the credential registry…");
     let client = audit.measure("registry_connect", || cluster.connect())?;
     if args.action == Action::Backup {
-        for slug in std::iter::once(name).chain(c.managed_apps.iter().map(String::as_str)) {
+        for slug in std::iter::once(name).chain(managed.iter().map(String::as_str)) {
             let status = client.call(slug, json!({"action":"status"}))?;
             if status["registered"] == true {
                 let backup = client.call(slug, json!({"action":"backup"}))?;
@@ -464,6 +611,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             }
         }
         recovery.save(&archive, &c.recovery_recipient)?;
+        upload(audit, &recovery)?;
         return Ok(
             json!({"archive":archive,"applications":recovery.bundles.keys().collect::<Vec<_>>()}),
         );
@@ -473,6 +621,76 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         client.call(name, json!({"action":"status"}))
     })?;
     ensure!(status["revoked"] != true, "registration revoked");
+    if importing {
+        let rotating = args.action == Action::Rotate;
+        ensure!(
+            rotating == (status["registered"] == true),
+            "use adopt for unregistered apps or rotate for an existing registration"
+        );
+        let previous = recovery
+            .bundles
+            .get(name)
+            .map(|v| STANDARD.decode(v))
+            .transpose()?;
+        if rotating {
+            ensure!(
+                status["app_id"] == args.app_id.unwrap()
+                    && status["revision"] == args.registry_revision.unwrap()
+                    && previous.is_some(),
+                "stale rotation, verify the current registration and backup"
+            );
+            let live = client.call(name, json!({"action":"backup"}))?;
+            ensure!(
+                live["bundle"] == recovery.bundles[name],
+                "registry differs from archive, refresh backup before rotating"
+            );
+        }
+        let pem = SecretString::from(fs::read_to_string(args.signing_key.as_ref().unwrap())?);
+        let hook = args
+            .webhook_file
+            .as_ref()
+            .map(fs::read_to_string)
+            .transpose()?
+            .map(SecretString::from);
+        let candidate = audit.measure("verify_signer", || {
+            apps::import_signer(
+                app,
+                name,
+                args.app_id.unwrap(),
+                pem.expose_secret(),
+                hook.as_ref().map(|s| s.expose_secret().trim()),
+                &key,
+                previous.as_deref(),
+            )
+        })?;
+        if rotating {
+            apps::verify_installations(app, name, &candidate, &recovery.identity)?;
+            audit.measure("rotate_signer",||client.call(name,json!({"action":"rotate","revision":args.registry_revision,"bundle":STANDARD.encode(&candidate)})))?;
+        }
+        if rotating && primary && hook.is_some() {
+            let previous = apps::webhook(
+                previous.as_ref().context("missing current registration")?,
+                &key,
+            )?;
+            let next = apps::webhook(&candidate, &key)?;
+            for destination in &c.secrets {
+                if destination.fields.iter().any(|f| f == "webhook") {
+                    cluster.change(
+                        &destination.namespace,
+                        &destination.name,
+                        "webhook",
+                        &previous,
+                        &next,
+                    )?;
+                }
+            }
+        }
+        recovery
+            .bundles
+            .insert(name.to_owned(), STANDARD.encode(candidate));
+        recovery.save(&archive, &c.recovery_recipient)?;
+        upload(audit, &recovery)?;
+    }
     if !recovery.bundles.contains_key(name) {
         if status["registered"] == true {
             let backup = client.call(name, json!({"action":"backup"}))?;
@@ -506,6 +724,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             })?;
         }
         recovery.save(&archive, &c.recovery_recipient)?;
+        upload(audit, &recovery)?;
     }
     let sealed = STANDARD.decode(&recovery.bundles[name])?;
     if let Some((url, access)) = app.variables_step(name) {
@@ -526,7 +745,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     }
     if args.action == Action::Restore {
         for (other, bundle) in &recovery.bundles {
-            if other != name && c.managed_apps.contains(other) {
+            if other != name && managed.contains(other) {
                 client.call(other, json!({"action":"register","bundle":bundle}))?;
             }
         }
@@ -603,31 +822,50 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     } else {
         String::new()
     };
-    eprintln!("Checking service credentials…");
-    audit.measure("credentials", || cluster.credentials(&recovery, &webhook))?;
-    if app.app_id.is_none()
+    let reset = primary && cluster.stalled_on_credentials()?;
+    if primary {
+        eprintln!("Checking service credentials…");
+        audit.measure("credentials", || cluster.credentials(&recovery, &webhook))?;
+    }
+    if app.owner_id.is_none()
+        || app.app_id.is_none()
         || app
             .installations
             .values()
-            .any(|i| i.installation_id.is_none())
+            .any(|i| i.installation_id.is_none() || i.account_id.is_none())
     {
         eprintln!("Preparing the installation IDs for review…");
         let url = audit.measure("propose_change", || {
-            git::propose(&c, &revision, &raw, name, &report)
+            git::propose(&c, &revision, &raw, &lock, name, &report)
         })?;
         eprintln!("Review the configuration change at {url}");
-        if args.non_interactive || !git::wait(&c, name, &report)? {
+        if args.non_interactive || !git::wait(&c, &raw, &lock, name, &report)? {
             return Ok(json!({"pending":"merge","url":url}));
         }
     }
     drop(client);
     eprintln!("Waiting for services and scans…");
-    audit.measure("readiness", || cluster.ready(&policy))?;
+    let rev = git::revision(&c)?;
+    ensure!(
+        git::read(&c.repository, &c.policy, Some(&rev))? == raw,
+        "declaration changed during setup"
+    );
+    let approved = git::read(&c.repository, &c.registrations, Some(&rev))?;
+    let expected = render(&raw, &approved)?;
+    ensure!(
+        git::verified(&c, &rev, &raw, &approved, name, &report)?,
+        "reviewed registration or generated outputs differ"
+    );
+    let live_policy = Policy::parse(&serde_json::to_vec(&expected)?)?;
+    audit.measure("readiness", || cluster.ready(&live_policy, reset))?;
     if args.action == Action::Restore {
         recovery.cluster_uid = uid.into();
         recovery.save(&archive, &c.recovery_recipient)?;
+        upload(audit, &recovery)?;
     }
-    Ok(json!({"status":"ready","application":name,"archive":archive,"handover":c.handover}))
+    Ok(
+        json!({"status":"ready","mode":c.release.as_ref().map(|r|&r.mode),"application":name,"archive":archive,"handover":c.handover}),
+    )
 }
 
 #[cfg(test)]

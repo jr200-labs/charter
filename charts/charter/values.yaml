@@ -3,7 +3,7 @@ policyConfigMap: charter-policy
 credentialsSecret: charter-credentials
 broker: ""
 brokerAudience: charter
-writes: false
+mode: observe
 storage: 2Gi
 policyRevision: ""
 

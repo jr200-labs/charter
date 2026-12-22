@@ -87,6 +87,33 @@ impl Cluster<'_> {
             json!({"uid":uid,"flux":self.exists("flux-system","deployment","source-controller")?,"identity":self.exists(&r.namespace,"secret",&r.identity_secret)?,"deployments":targets}),
         )
     }
+    pub fn change(&self, ns: &str, name: &str, field: &str, old: &str, new: &str) -> Result<()> {
+        let mut obj = self
+            .get(ns, "secret", name)?
+            .context("rotation requires an existing secret")?;
+        let value = &mut obj["data"][field];
+        if *value == STANDARD.encode(new) {
+            return Ok(());
+        }
+        ensure!(
+            *value == STANDARD.encode(old),
+            "refusing to rotate unexpected {ns}/{name}"
+        );
+        *value = json!(STANDARD.encode(new));
+        // Replace includes resourceVersion. Neither value appears in process arguments.
+        ensure!(
+            obj["metadata"]["resourceVersion"].is_string(),
+            "missing secret version"
+        );
+        self.kubectl(&["replace", "-f", "-"], Some(&serde_json::to_vec(&obj)?))?;
+        ensure!(
+            self.get(ns, "secret", name)?
+                .context("secret disappeared")?["data"][field]
+                == STANDARD.encode(new),
+            "rotation readback failed"
+        );
+        Ok(())
+    }
     fn secret(&self, ns: &str, name: &str, fields: Value) -> Result<()> {
         if let Some(obj) = self.get(ns, "secret", name)? {
             let expected = fields.as_object().context("secret fields")?;
@@ -270,7 +297,60 @@ impl Cluster<'_> {
         client.url = format!("http://127.0.0.1:{port}");
         Ok(client)
     }
-    pub fn ready(&self, policy: &Policy) -> Result<()> {
+    pub fn stalled_on_credentials(&self) -> Result<bool> {
+        let Some(r) = &self.0.release else {
+            return Ok(false);
+        };
+        let Some(hr) = self.get(&r.namespace, "helmrelease.helm.toolkit.fluxcd.io", &r.name)?
+        else {
+            return Ok(false);
+        };
+        if !release::condition(&hr, "Stalled", Some("RetriesExceeded"))
+            || self.exists(&r.namespace, "secret", &r.credentials)?
+        {
+            return Ok(false);
+        }
+        let pods: Value = serde_json::from_slice(&self.kubectl(
+            &[
+                "-n",
+                &r.namespace,
+                "get",
+                "pods",
+                "-l",
+                &format!("app={}", r.name),
+                "-o",
+                "json",
+            ],
+            None,
+        )?)?;
+        for pod in pods["items"].as_array().context("missing pod list")? {
+            let uid = pod["metadata"]["uid"].as_str().context("missing pod UID")?;
+            let events: Value = serde_json::from_slice(&self.kubectl(
+                &[
+                    "-n",
+                    &r.namespace,
+                    "get",
+                    "events",
+                    "--field-selector",
+                    &format!("involvedObject.uid={uid},reason=FailedMount"),
+                    "-o",
+                    "json",
+                ],
+                None,
+            )?)?;
+            if events["items"].as_array().is_some_and(|rows| {
+                rows.iter().any(|e| {
+                    e["message"].as_str().is_some_and(|s| {
+                        s.contains(&format!("secret \"{}\" not found", r.credentials))
+                    })
+                })
+            }) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    pub fn ready(&self, policy: &Policy, reset: bool) -> Result<()> {
         if let Some(f) = &self.0.flux {
             self.flux(&["reconcile", "source", "git", "flux-system", "--timeout=3m"])?;
             let rev = git::revision(self.0)?;
@@ -284,6 +364,39 @@ impl Cluster<'_> {
                 eprintln!("Waiting for Flux to reconcile {name}…");
                 self.flux(&["reconcile", "kustomization", name, "--timeout=10m"])?;
             }
+        }
+        if let Some(r) = &self.0.release {
+            let kind = "helmrelease.helm.toolkit.fluxcd.io";
+            let hr = self
+                .get(&r.namespace, kind, &r.name)?
+                .context("release missing")?;
+            ensure!(
+                self.exists(&r.namespace, "secret", &r.credentials)?,
+                "missing release credentials"
+            );
+            let mut args = vec![
+                "reconcile",
+                "helmrelease",
+                &r.name,
+                "-n",
+                &r.namespace,
+                "--timeout=5m",
+            ];
+            if reset && release::condition(&hr, "Stalled", Some("RetriesExceeded")) {
+                eprintln!("Resetting exhausted Helm retries after restoring credentials");
+                args.push("--reset");
+            }
+            self.flux(&args)?;
+            let hr = self
+                .get(&r.namespace, kind, &r.name)?
+                .context("release missing")?;
+            let deployment = self
+                .get(&r.namespace, "deployment", &r.name)?
+                .context("deployment missing")?;
+            ensure!(
+                release::ready(&hr, &deployment, r),
+                "release generation, replicas or image differ"
+            );
         }
         for t in &self.0.readiness {
             eprintln!("Waiting for deployment {}/{}…", t.namespace, t.deployment);
@@ -308,10 +421,20 @@ impl Cluster<'_> {
             for _ in 0..60 {
                 if let Ok(bytes) = self.kubectl(&["get", "--raw", &path], None) {
                     let text = String::from_utf8(bytes)?;
-                    if policy
-                        .organisations
-                        .keys()
-                        .all(|org| healthy(&text, org, charter_runtime::now()))
+                    let loaded = self.0.release.as_ref().is_none_or(|r| {
+                        text.lines().any(|l| {
+                            l == format!(
+                                r#"charter_policy_info{{revision="{}",mode="{}"}} 1"#,
+                                hash(policy),
+                                r.mode
+                            )
+                        })
+                    });
+                    if loaded
+                        && policy
+                            .organisations
+                            .keys()
+                            .all(|org| healthy(&text, org, charter_runtime::now()))
                     {
                         return Ok(());
                     }
@@ -332,14 +455,25 @@ fn healthy(text: &str, org: &str, now: u64) -> bool {
                 .and_then(|n| n.parse::<u64>().ok())
         })
     };
+    let started = text.lines().find_map(|l| {
+        l.strip_prefix("charter_started_seconds ")?
+            .parse::<u64>()
+            .ok()
+    });
     metric("scan_failed") == Some(0)
-        && metric("last_attempt_seconds").is_some_and(|ts| ts > 0 && ts <= now && now - ts < 4500)
+        && metric("last_attempt_seconds").is_some_and(|ts| {
+            started.is_some_and(|start| ts >= start) && ts > 0 && ts <= now && now - ts < 4500
+        })
 }
 #[test]
 fn scan_must_be_recent_and_successful() {
-    let text =
-        "charter_scan_failed{org=\"demo\"} 0\ncharter_last_attempt_seconds{org=\"demo\"} 100";
+    let text = "charter_started_seconds 90\ncharter_scan_failed{org=\"demo\"} 0\ncharter_last_attempt_seconds{org=\"demo\"} 100";
     assert!(healthy(text, "demo", 120));
+    assert!(!healthy(
+        &text.replace("seconds 90", "seconds 101"),
+        "demo",
+        120
+    ));
     assert!(!healthy(text, "other", 120));
     assert!(!healthy(text, "demo", 5000));
     assert!(!healthy(&text.replace("} 0", "} 1"), "demo", 120));

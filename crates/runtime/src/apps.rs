@@ -55,14 +55,43 @@ pub fn convert(
         .map_err(|_| anyhow::anyhow!("invalid conversion response"))?;
     seal(a, name, &v, key)
 }
-fn registration_hash(a: &Application) -> String {
-    let mut shape = a.clone();
-    shape.app_id = None;
-    shape.client_id = None;
-    for i in shape.installations.values_mut() {
-        i.installation_id = None
+/// Authenticate the proposed signing key before persisting an adoption or rotation.
+pub fn import_signer(
+    a: &Application,
+    name: &str,
+    id: u64,
+    pem: &str,
+    webhook: Option<&str>,
+    key: &age::x25519::Identity,
+    previous: Option<&[u8]>,
+) -> Result<Vec<u8>> {
+    let mut live = github(&client()?, "/app", &jwt(id, pem)?, false)?;
+    ensure!(
+        live["id"] == id && a.client_id.as_ref().is_none_or(|v| live["client_id"] == *v),
+        "wrong signing identity"
+    );
+    check_identity(a, name, &live)?;
+    if let Some(old) = previous {
+        let v: Value = serde_json::from_slice(&age::decrypt(key, old)?)?;
+        ensure!(
+            v["id"] == id
+                && v["client_id"] == live["client_id"]
+                && v["slug"] == name
+                && v["owner"] == a.owner,
+            "replacement changed identity"
+        );
+        live["client_secret"] = v["client_secret"].clone();
+        live["webhook_secret"] = v["webhook_secret"].clone();
     }
-    hash(&shape)
+    if let Some(secret) = webhook {
+        ensure!(
+            a.webhook.is_some() && secret.len() >= 32,
+            "invalid webhook secret"
+        );
+        live["webhook_secret"] = json!(secret);
+    }
+    live["pem"] = json!(pem);
+    seal(a, name, &live, &key.to_public())
 }
 fn seal(a: &Application, name: &str, v: &Value, key: &age::x25519::Recipient) -> Result<Vec<u8>> {
     check_identity(a, name, v)?;
@@ -72,7 +101,7 @@ fn seal(a: &Application, name: &str, v: &Value, key: &age::x25519::Recipient) ->
             && (a.webhook.is_none() || v["webhook_secret"].is_string()),
         "incomplete conversion"
     );
-    let data = json!({"slug":name,"owner":a.owner,"id":v["id"],"client_id":v["client_id"],"client_secret":v["client_secret"],"pem":v["pem"],"webhook_secret":v["webhook_secret"],"policy":registration_hash(a)});
+    let data = json!({"slug":name,"owner":a.owner,"id":v["id"],"client_id":v["client_id"],"client_secret":v["client_secret"],"pem":v["pem"],"webhook_secret":v["webhook_secret"]});
     Ok(age::encrypt(key, &serde_json::to_vec(&data)?)?)
 }
 fn check_identity(a: &Application, name: &str, v: &Value) -> Result<()> {
@@ -80,6 +109,7 @@ fn check_identity(a: &Application, name: &str, v: &Value) -> Result<()> {
         v["owner"]["login"]
             .as_str()
             .is_some_and(|owner| owner.eq_ignore_ascii_case(&a.owner))
+            && a.owner_id.is_none_or(|id| v["owner"]["id"] == id)
             && v["slug"] == name
             && v["id"]
                 .as_u64()
@@ -224,7 +254,7 @@ fn live_app(
         .map_err(|_| anyhow::anyhow!("invalid age identity"))?;
     let data: Value = serde_json::from_slice(&age::decrypt(&key, bundle)?)?;
     ensure!(
-        data["slug"] == name && data["owner"] == a.owner && data["policy"] == registration_hash(a),
+        data["slug"] == name && data["owner"] == a.owner,
         "registration or policy changed"
     );
     let id = data["id"].as_u64().context("app id")?;
@@ -233,7 +263,11 @@ fn live_app(
     let live = github(&c, "/app", &token, false)?;
     check_identity(a, name, &live)?;
     ensure!(
-        live["id"] == id && live["client_id"] == data["client_id"],
+        live["id"] == id
+            && live["client_id"] == data["client_id"]
+            && a.client_id
+                .as_ref()
+                .is_none_or(|id| live["client_id"] == *id),
         "credential mismatch"
     );
     Ok((c, token, live))
@@ -290,6 +324,10 @@ pub fn verify_installations(
                 .is_some_and(|s| s.eq_ignore_ascii_case(org)),
             "wrong organisation"
         );
+        ensure!(
+            i.account_id.is_none_or(|n| v["account"]["id"] == n),
+            "account identity changed"
+        );
         let errors = problems(a, i, id, &v);
         ensure!(errors.is_empty(), "{org} installation mismatch {errors:?}");
         let install = v["id"].as_u64().unwrap();
@@ -324,9 +362,11 @@ pub fn verify_installations(
             }
             ensure!(expected == &actual, "repository selection mismatch");
         }
-        targets.push(json!({"organisation":org,"installation_id":install,"consumers":i.consumers}));
+        targets.push(json!({"organisation":org,"installation_id":install,"account_id":v["account"]["id"],"consumers":i.consumers}));
     }
-    Ok(json!({"app":name,"app_id":id,"client_id":live["client_id"],"installations":targets}))
+    Ok(
+        json!({"app":name,"owner_id":live["owner"]["id"],"app_id":id,"client_id":live["client_id"],"installations":targets}),
+    )
 }
 /// Only ciphertext crosses this interface. Tokens are never forwarded on redirects.
 pub fn registry(endpoint: &str, token: &str, name: &str, message: Value) -> Result<Value> {

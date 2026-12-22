@@ -33,7 +33,6 @@ pub enum Scope {
 #[serde(default, deny_unknown_fields)]
 pub struct Org {
     pub scope: Scope,
-    pub installation_id: Option<u64>,
     pub settings: Layer,
     pub profiles: Map<String, String>,
     pub exclude_forks: bool,
@@ -99,7 +98,7 @@ impl Policy {
             "expected charter/v1 and organisations"
         );
         p.validate_apps()?;
-        let mut installations = Set::new();
+
         for (n, o) in &mut p.organisations {
             if !o.allowed_author_emails.is_empty() {
                 let key = format!("{n}-author-allowlist");
@@ -132,12 +131,6 @@ impl Policy {
                 o.settings.rulesets.push(key);
             }
 
-            if let Some(id) = o.installation_id {
-                ensure!(
-                    id > 0 && installations.insert(id),
-                    "duplicate or invalid installation"
-                );
-            }
             for (name, v) in &o.publishers {
                 ensure!(
                     valid(name)
