@@ -244,6 +244,17 @@ impl Config {
     }
 }
 fn command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
+    let operation = match program {
+        "kubectl" => "kubectl",
+        "gh" => "github_cli",
+        "flux" => "flux",
+        "age" | "age-keygen" => "age_cli",
+        _ => "local_command",
+    };
+    charter_core::diagnostics::observe(operation, None, || command_output(program, args, input))
+}
+
+fn command_output(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>> {
     let mut child = Command::new(program)
         .args(args)
         .stdin(if input.is_some() {
@@ -259,11 +270,19 @@ fn command(program: &str, args: &[&str], input: Option<&[u8]>) -> Result<Vec<u8>
         child.stdin.take().unwrap().write_all(data)?
     }
     let result = child.wait_with_output()?;
-    ensure!(
-        result.status.success(),
-        "{program} {} failed. Check access and prerequisites",
-        args.first().unwrap_or(&"")
-    );
+    if !result.status.success() {
+        return Err(charter_core::diagnostics::Failure::new(
+            "command_exit",
+            format!(
+                "command exited with {}",
+                result
+                    .status
+                    .code()
+                    .map_or_else(|| "a signal".into(), |code| code.to_string())
+            ),
+        )
+        .into());
+    }
     Ok(result.stdout)
 }
 #[derive(Serialize, Deserialize)]
@@ -387,7 +406,7 @@ fn check_variables(
 pub fn run(args: &Args) -> Result<Value> {
     let mut audit = audit::Audit::open(Path::new(&std::env::var("HOME")?), &args.action)?;
     audit.record("bootstrap", "started", Instant::now())?;
-    let result = execute(args, &mut audit);
+    let result = audit.run(|audit| execute(args, audit));
     audit.finish(&result)?;
     result
 }
@@ -866,7 +885,11 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
                 "Waiting up to 10 minutes for the merge. If setup exits, rerun it after merging."
             );
         }
-        if args.non_interactive || !git::wait(&c, &raw, &lock, name, &report)? {
+        if args.non_interactive
+            || !audit.measure("wait_for_merge", || {
+                git::wait(&c, &raw, &lock, name, &report)
+            })?
+        {
             return Ok(json!({"pending":"merge","url":url}));
         }
     }

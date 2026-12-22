@@ -1,6 +1,10 @@
 pub mod apps;
 use anyhow::{Context, Result, ensure};
-use charter_core::{Policy, Scope, hash, patch, valid};
+use charter_core::{
+    Policy, Scope,
+    diagnostics::{self, Failure},
+    hash, patch, valid,
+};
 use charter_github::Api;
 use serde_json::{Value, json};
 use std::{
@@ -65,6 +69,14 @@ fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) ->
     Ok(())
 }
 pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Result<Value> {
+    diagnostics::observe(
+        "scan_repositories",
+        p.organisations.contains_key(org).then_some(org),
+        || scan_repositories(api, p, org, filter),
+    )
+}
+
+fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Result<Value> {
     let o = p.organisations.get(org).context("unknown organisation")?;
     let info = api.get(&format!("/orgs/{org}"))?;
     let paid = match o.scope {
@@ -149,8 +161,12 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
         if let Some(publisher) = o.publishers.get(name) {
             release::inspect(api, &base, id, publisher, &mut changes)?;
         }
-        let delta = patch(&live, &effective)
-            .with_context(|| format!("check repository settings for {org}/{name}"))?;
+        let delta = patch(&live, &effective).map_err(|error| {
+            Failure::new(
+                "repository_settings",
+                format!("check repository settings for {org}/{name}: {error}"),
+            )
+        })?;
         let protected = o.protected.contains(name)
             || o.publishers.contains_key(name)
             || effective.exception_expired;

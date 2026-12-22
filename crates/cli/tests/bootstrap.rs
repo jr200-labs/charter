@@ -78,7 +78,15 @@ fn review_and_resume_without_mutating_the_cluster() {
         assert!(!log.contains("test-cluster"));
         let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
         outcomes.push(last["outcome"].as_str().unwrap().to_owned());
-        assert!(path.join("metrics.prom").exists());
+        let operations = fs::read_to_string(path.join("operations.jsonl")).unwrap();
+        assert!(!operations.contains("example-governor"));
+        assert!(!operations.contains("test-cluster"));
+        let event: serde_json::Value =
+            serde_json::from_str(operations.lines().next().unwrap()).unwrap();
+        assert_eq!(event["trace_id"], last["trace_id"]);
+        assert_eq!(event["parent_span_id"], "0000000000000002");
+        let metrics = fs::read_to_string(path.join("metrics.prom")).unwrap();
+        assert!(metrics.contains("charter_operations_total{operation=\"github_cli\""));
     }
     outcomes.sort();
     assert_eq!(outcomes, ["error", "pending", "success", "success"]);

@@ -222,11 +222,14 @@ To watch the most recently updated run on macOS or Linux, run
 tail -f "$(ls -t "$HOME"/.charter/audit/*/setup.log | head -n 1)"
 ```
 
-Each folder also contains two files for automated checks.
+Each folder contains machine-readable diagnostics.
 
 - `events.jsonl` records the time, outcome and duration of each check. The trace
   ID groups the run. Each step has its own span ID and points to the setup span.
   A start without a final outcome can indicate an interrupted run.
+- `operations.jsonl`, when present, records child spans for commands and
+  upstream requests. Use the trace ID and parent span ID to match them to a
+  bootstrap step.
 - `metrics.prom` contains Prometheus counters for attempts and elapsed seconds
   by step and outcome. Each file covers one run. For example, two
   `variables` checks with outcome `missing` mean GitHub reported no access twice.
@@ -234,3 +237,16 @@ Each folder also contains two files for automated checks.
 These files stay on the computer running setup. They omit keys, browser links
 and raw error messages. Keep them according to your audit retention policy.
 They are local diagnostic records and can be changed by the account running setup.
+
+
+For a running Charter service, container logs contain JSON events for HTTP
+handlers, scans and upstream calls. The authenticated organization run history
+includes the scan trace ID and a classified failure when available. Use that
+ID to find the associated operations in the logs. The `/metrics` endpoint
+reports operation counts and cumulative duration by operation and outcome.
+Trace IDs, repository names and error details are excluded from metric labels.
+
+For example, a repository settings failure records the repository and missing
+field. An upstream failure records its HTTP status when available. Diagnostics
+omit authorization headers, request bodies, callback query strings and raw
+upstream error bodies. These JSON spans can be collected from service logs.
