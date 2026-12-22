@@ -10,8 +10,8 @@ mod render;
 pub use render::{registry_apps, render};
 mod wizard;
 use age::{
+    pq::Identity,
     secrecy::{ExposeSecret, SecretString},
-    x25519::Identity,
 };
 use anyhow::{Context, Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -49,7 +49,7 @@ pub struct Args {
     config: PathBuf,
     #[arg(long, global = true)]
     context: Option<String>,
-    /// Offline recovery identity. Defaults to SOPS_AGE_KEY_FILE.
+    /// Offline recovery identity. Defaults to CHARTER_RECOVERY_KEY_FILE or the local per-target key.
     #[arg(long, global = true)]
     identity: Option<PathBuf>,
     #[arg(long, global = true)]
@@ -105,7 +105,7 @@ struct Config {
     inventories: Vec<Inventory>,
     registrations: String,
     runtime_policy: String,
-    recovery_recipient: String,
+    recovery_recipient: Option<String>,
     registry: Registry,
     #[serde(default)]
     flux: Option<Flux>,
@@ -165,7 +165,7 @@ fn repository(repo: &str) -> bool {
 impl Config {
     fn validate(&self) -> Result<()> {
         ensure!(
-            self.version == 2
+            self.version == 3
                 && repository(&self.repository)
                 && safe_path(&self.policy)
                 && safe_path(&self.branch)
@@ -186,7 +186,9 @@ impl Config {
                     .is_none_or(|v| v == self.cli_tag),
             "setup binary differs from the reviewed release"
         );
-        apps::recipient(&self.recovery_recipient)?;
+        if let Some(pin) = &self.recovery_recipient {
+            apps::recipient(pin)?;
+        }
         let r = &self.registry;
         ensure!(
             r.port > 0
@@ -315,28 +317,48 @@ impl Recovery {
     fn read(path: &Path, key: &Identity, target: &str) -> Result<Self> {
         let v: Self = serde_json::from_slice(&age::decrypt(key, &fs::read(path)?)?)?;
         ensure!(v.target == target, "archive belongs to a different target");
+        ensure!(
+            v.key()?.to_public().to_string() != key.to_public().to_string(),
+            "registry and recovery keys must differ"
+        );
         Ok(v)
     }
 }
-fn recovery_identity(text: &str, recipient: &str) -> Result<Identity> {
-    let mut found = false;
-    for line in text.trim_start_matches('\u{feff}').lines().map(str::trim) {
-        if !line.starts_with("AGE-SECRET-KEY-") {
-            continue;
-        }
-        let key = line
-            .parse::<Identity>()
-            .map_err(|_| anyhow::anyhow!("invalid age identity in key file"))?;
-        if key.to_public().to_string() == recipient.trim() {
-            return Ok(key);
-        }
-        found = true;
-    }
+fn recovery_identity(text: &str, pin: Option<&str>) -> Result<Identity> {
+    let mut lines = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'));
+    let key = lines
+        .next()
+        .context("missing recovery identity")?
+        .parse::<Identity>()
+        .map_err(|_| anyhow::anyhow!("expected an age post-quantum recovery key"))?;
+    ensure!(lines.next().is_none(), "use a dedicated recovery key file");
     ensure!(
-        found,
-        "no age X25519 identities found. Set SOPS_AGE_KEY_FILE to an age private key file"
+        pin.is_none_or(|r| key.to_public().to_string() == r),
+        "recovery recipient differs from configuration"
     );
-    bail!("no age identity matches the configured recovery_recipient. Check SOPS_AGE_KEY_FILE")
+    Ok(key)
+}
+
+fn load_recovery_key(path: &Path, pin: Option<&str>, create: bool) -> Result<Identity> {
+    if !path.try_exists()? {
+        ensure!(
+            create && pin.is_none(),
+            "supply the original CHARTER_RECOVERY_KEY_FILE"
+        );
+        let mut temp = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        writeln!(temp, "{}", Identity::generate().to_string().expose_secret())?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(path)?;
+        eprintln!(
+            "New recovery key at {}. Store an offline copy separately from the archive.",
+            path.display()
+        );
+    }
+    let data = SecretString::from(fs::read_to_string(path)?);
+    recovery_identity(data.expose_secret(), pin)
 }
 fn pending(reason: &str) -> Value {
     json!({"pending":reason,"resume":"Run the same command again after completing the pending action."})
@@ -469,7 +491,18 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         })
         .map(|(s, _)| s.clone())
         .collect::<Vec<_>>();
-    let plan = json!({"operation":format!("{:?}",args.action),"proposed_id":args.app_id,"registry_revision":args.registry_revision,"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":managed,"release":c.release,"backup":c.backup,"snapshot":args.snapshot,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
+    let explicit = args
+        .identity
+        .clone()
+        .or_else(|| std::env::var_os("CHARTER_RECOVERY_KEY_FILE").map(PathBuf::from));
+    let key_path = explicit.clone().unwrap_or(
+        PathBuf::from(std::env::var("HOME")?).join(format!(".charter-{}.key", &target[..16])),
+    );
+    ensure!(
+        key_path != archive && key_path != archive.with_added_extension("lock"),
+        "separate the key and archive paths"
+    );
+    let plan = json!({"operation":format!("{:?}",args.action),"proposed_id":args.app_id,"registry_revision":args.registry_revision,"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"key_file":key_path,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":managed,"release":c.release,"backup":c.backup,"snapshot":args.snapshot,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
     if matches!(args.action, Action::Plan | Action::Status) {
         return Ok(plan);
     }
@@ -488,15 +521,6 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         approval,
     )?;
     eprintln!("Checking the recovery key and repository revision…");
-    let recovery_key = audit.measure("recovery_key", || {
-        let file = args
-            .identity
-            .clone()
-            .or_else(|| std::env::var_os("SOPS_AGE_KEY_FILE").map(PathBuf::from))
-            .context("provide --identity or SOPS_AGE_KEY_FILE")?;
-        let keys = SecretString::from(fs::read_to_string(&file)?);
-        recovery_identity(keys.expose_secret(), &c.recovery_recipient)
-    })?;
     let archive_lock = fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -512,6 +536,17 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     if let Some(b) = &c.backup {
         audit.measure("backup_preflight", || b.preflight())?;
     }
+    let recovery_key = audit.measure("recovery_key", || {
+        let fresh = explicit.is_none()
+            && primary
+            && !archive.try_exists()?
+            && state["identity"] == false
+            && args.snapshot.is_none()
+            && (args.action == Action::Adopt
+                || args.action == Action::Init && app.app_id.is_none());
+        load_recovery_key(&key_path, c.recovery_recipient.as_deref(), fresh)
+    })?;
+    let recipient = recovery_key.to_public().to_string();
     if let Some(version) = &args.snapshot {
         ensure!(
             args.action == Action::Restore && !archive.try_exists()?,
@@ -537,8 +572,8 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             );
             let mut generated = Recovery::new(target)?;
             generated.cluster_uid = uid.into();
-            generated.save(&archive, &c.recovery_recipient)?;
-            generated
+            generated.save(&archive, &recipient)?;
+            Recovery::read(&archive, &recovery_key, &generated.target)?
         };
         ensure!(
             args.action == Action::Restore || recovery.cluster_uid == uid,
@@ -563,7 +598,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         );
         audit.measure("rotate_credentials", || {
             recovery.rotate(&args.action, &cluster, name, |r| {
-                r.save(&archive, &c.recovery_recipient)?;
+                r.save(&archive, &recipient)?;
                 if let Some(b) = &c.backup {
                     b.upload(&r.target, &archive)?;
                 }
@@ -582,9 +617,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         if c.flux.is_some() {
             eprintln!("Checking Flux and the repository source…");
         }
-        audit.measure("foundation", || {
-            cluster.foundation(&recovery_key, &revision)
-        })?;
+        audit.measure("foundation", || cluster.foundation(&revision))?;
         eprintln!("Checking the registry identity and service…");
         audit.measure("registry_identity", || cluster.identity(&recovery.identity))?;
     }
@@ -610,7 +643,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
                 recovery.bundles.remove(slug);
             }
         }
-        recovery.save(&archive, &c.recovery_recipient)?;
+        recovery.save(&archive, &recipient)?;
         upload(audit, &recovery)?;
         return Ok(
             json!({"archive":archive,"applications":recovery.bundles.keys().collect::<Vec<_>>()}),
@@ -688,7 +721,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         recovery
             .bundles
             .insert(name.to_owned(), STANDARD.encode(candidate));
-        recovery.save(&archive, &c.recovery_recipient)?;
+        recovery.save(&archive, &recipient)?;
         upload(audit, &recovery)?;
     }
     if !recovery.bundles.contains_key(name) {
@@ -718,12 +751,12 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
                         recovery
                             .bundles
                             .insert(name.into(), STANDARD.encode(encrypted));
-                        recovery.save(&archive, &c.recovery_recipient)
+                        recovery.save(&archive, &recipient)
                     },
                 )
             })?;
         }
-        recovery.save(&archive, &c.recovery_recipient)?;
+        recovery.save(&archive, &recipient)?;
         upload(audit, &recovery)?;
     }
     let sealed = STANDARD.decode(&recovery.bundles[name])?;
@@ -860,7 +893,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     audit.measure("readiness", || cluster.ready(&live_policy, reset))?;
     if args.action == Action::Restore {
         recovery.cluster_uid = uid.into();
-        recovery.save(&archive, &c.recovery_recipient)?;
+        recovery.save(&archive, &recipient)?;
         upload(audit, &recovery)?;
     }
     Ok(
@@ -872,27 +905,29 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
 mod tests {
     use super::*;
     #[test]
-    fn select_only_the_configured_recovery_identity() {
-        let other = Identity::generate();
-        let key = Identity::generate();
-        let recipient = key.to_public().to_string();
-        let keys = format!(
-            "\u{feff}# keys\r\n{}\r\n  {}  \r\n",
-            other.to_string().expose_secret(),
-            key.to_string().expose_secret()
+    fn recovery_keys_are_separate_and_never_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("key");
+        assert!(load_recovery_key(&file, None, false).is_err());
+        let key = load_recovery_key(&file, None, true).unwrap();
+        let pin = key.to_public().to_string();
+        assert!(load_recovery_key(&file, Some(&pin), true).is_ok());
+        assert!(load_recovery_key(&file, Some("wrong"), true).is_err());
+        let raw = fs::read_to_string(&file).unwrap();
+        assert!(recovery_identity(&raw.repeat(2), None).is_err());
+        assert!(recovery_identity("AGE-SECRET-KEY-invalid", None).is_err());
+        assert_eq!(
+            load_recovery_key(&file, None, true)
+                .unwrap()
+                .to_public()
+                .to_string(),
+            pin
         );
-        for expected in [other.to_public().to_string(), recipient.clone()] {
-            assert_eq!(
-                recovery_identity(&keys, &expected)
-                    .unwrap()
-                    .to_public()
-                    .to_string(),
-                expected
-            );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o077, 0);
         }
-        assert!(recovery_identity(&keys, &Identity::generate().to_public().to_string()).is_err());
-        assert!(recovery_identity(&recipient, &recipient).is_err());
-        assert!(recovery_identity("AGE-SECRET-KEY-invalid", &recipient).is_err());
     }
     #[test]
     fn archive_is_encrypted_and_target_bound() {

@@ -61,10 +61,16 @@ waits at zero replicas until its App and installations have IDs.
 
 Copy the [setup file](https://github.com/jr200-labs/charter/blob/master/examples/bootstrap.yaml)
 to `bootstrap/charter.yaml` in your settings repository. Set the repository,
-branch, context, policy path, registry, destinations and recovery public key.
-Keep the corresponding age identity outside Git. The file can contain several age keys.
-Charter selects the X25519 key matching the configured recovery_recipient.
-Only that key is copied when creating a missing Flux decryption secret.
+branch, context, policy path, registry and destinations. Use version 3.
+Setup creates a post-quantum recovery key on first use at
+`~/.charter-<target>.key`. Keep an offline copy separate from the archive.
+Only the separate registry key goes to the broker. To bring your own
+recovery key, generate it with `age-keygen -pq` and set
+`CHARTER_RECOVERY_KEY_FILE` to the file containing that one identity.
+Optionally pin its public key in `recovery_recipient`. On another machine
+supply the original key before restoring. Convert existing non-PQ archives,
+registration records and registry keys offline as a set before upgrading.
+Do not replace a mounted identity while records still depend on it.
 Check the approved changes on the default branch before using remote setup.
 
 After you approve setup, follow the checks in your terminal. Charter opens a
@@ -122,8 +128,9 @@ referenced directories. Include the registry and its storage in the first group
 of services. It must start before its optional identity volume is populated.
 Provide DNS, storage and private image access separately. For a new source,
 set FLUX_SSH_KEY_FILE to a read-only deploy key. If the sops-age secret is
-absent, setup copies the supplied age identity into Flux. Use an identity
-approved for that cluster. An existing source must point to the expected
+absent, install age-keygen and point SOPS_AGE_KEY_FILE at a dedicated
+file with one cluster-approved SOPS key. Setup verifies that key separately
+and never sends the recovery key to Flux. An existing source must point to the expected
 repository and branch.
 
 List deployment names under readiness. The optional audit check uses the

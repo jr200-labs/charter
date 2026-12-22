@@ -31,7 +31,7 @@ pub fn registration(a: &Application, name: &str, redirect: &str, state: &str) ->
         json!({"action":format!("https://github.com/organizations/{}/settings/apps/new?state={state}",a.owner),"manifest":a.manifest(name,redirect)?}),
     )
 }
-pub fn recipient(key: &str) -> Result<age::x25519::Recipient> {
+pub fn recipient(key: &str) -> Result<age::pq::Recipient> {
     key.trim()
         .parse()
         .map_err(|_| anyhow::anyhow!("invalid age recipient"))
@@ -40,7 +40,7 @@ pub fn convert(
     a: &Application,
     name: &str,
     code: &str,
-    key: &age::x25519::Recipient,
+    key: &age::pq::Recipient,
 ) -> Result<Vec<u8>> {
     ensure!(valid(code) && code.len() <= 256, "invalid code");
     let v: Value = client()?
@@ -62,7 +62,7 @@ pub fn import_signer(
     id: u64,
     pem: &str,
     webhook: Option<&str>,
-    key: &age::x25519::Identity,
+    key: &age::pq::Identity,
     previous: Option<&[u8]>,
 ) -> Result<Vec<u8>> {
     let mut live = github(&client()?, "/app", &jwt(id, pem)?, false)?;
@@ -93,7 +93,7 @@ pub fn import_signer(
     live["pem"] = json!(pem);
     seal(a, name, &live, &key.to_public())
 }
-fn seal(a: &Application, name: &str, v: &Value, key: &age::x25519::Recipient) -> Result<Vec<u8>> {
+fn seal(a: &Application, name: &str, v: &Value, key: &age::pq::Recipient) -> Result<Vec<u8>> {
     check_identity(a, name, v)?;
     ensure!(
         v["pem"].is_string()
@@ -250,7 +250,7 @@ fn live_app(
         .lines()
         .find(|x| x.starts_with("AGE-SECRET-KEY-"))
         .context("missing age identity")?
-        .parse::<age::x25519::Identity>()
+        .parse::<age::pq::Identity>()
         .map_err(|_| anyhow::anyhow!("invalid age identity"))?;
     let data: Value = serde_json::from_slice(&age::decrypt(&key, bundle)?)?;
     ensure!(
@@ -409,7 +409,7 @@ pub fn hosted(name: &str, message: Value) -> Result<Value> {
 pub fn register(bundle: &[u8]) -> Value {
     json!({"action":"register","bundle":STANDARD.encode(bundle)})
 }
-pub fn webhook(bundle: &[u8], identity: &age::x25519::Identity) -> Result<String> {
+pub fn webhook(bundle: &[u8], identity: &age::pq::Identity) -> Result<String> {
     let data: Value = serde_json::from_slice(&age::decrypt(identity, bundle)?)?;
     Ok(data["webhook_secret"]
         .as_str()
@@ -421,7 +421,7 @@ mod tests {
     use super::*;
     #[test]
     fn credentials_are_recipient_and_owner_bound() {
-        let key = age::x25519::Identity::generate();
+        let key = age::pq::Identity::generate();
         let a = Application {
             owner: "example".into(),
             ..Default::default()
@@ -429,7 +429,7 @@ mod tests {
         let mut data = json!({"id":123,"slug":"worker","owner":{"login":"example"},"pem":"private-test-value","client_id":"client","client_secret":"secret"});
         let bytes = seal(&a, "worker", &data, &key.to_public()).unwrap();
         assert!(!bytes.windows(18).any(|w| w == b"private-test-value"));
-        assert!(age::decrypt(&age::x25519::Identity::generate(), &bytes).is_err());
+        assert!(age::decrypt(&age::pq::Identity::generate(), &bytes).is_err());
         let decoded: Value = serde_json::from_slice(&age::decrypt(&key, &bytes).unwrap()).unwrap();
         assert_eq!(decoded["pem"], data["pem"]);
         assert_eq!(decoded["client_secret"], data["client_secret"]);

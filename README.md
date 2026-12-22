@@ -28,7 +28,7 @@ On Apple silicon Macs or x86-64 Linux with glibc, replace `example/operations` w
 curl -fsSL https://raw.githubusercontent.com/jr200-labs/charter/master/setup.sh | bash -s -- example/operations
 ```
 
-The [launcher](setup.sh) downloads the release selected by `cli_tag` in your settings repository, checks its SHA-256 checksum and removes the binary when it exits. Sign in with `gh` and configure `kubectl` first. Install the Flux CLI if your setup uses Flux. Charter asks for your age key file path if `SOPS_AGE_KEY_FILE` is unset. Review the settings in your browser before approving.
+The [launcher](setup.sh) downloads the release selected by `cli_tag` in your settings repository, checks its SHA-256 checksum and removes the binary when it exits. Sign in with `gh` and configure `kubectl` first. Install the Flux CLI if your setup uses Flux. For a new installation Charter creates a separate recovery key on this computer. Keep an offline copy away from the encrypted backup. Review the settings in your browser before approving.
 
 Append `plan` to the command to inspect the settings without making changes. See the [setup guide](docs/index.qmd#register-a-github-app) for prerequisites and recovery.
 

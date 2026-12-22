@@ -30,18 +30,6 @@ main() {
         die 'Install sha256sum or shasum first.'
     fi
     gh auth status --hostname github.com >/dev/null 2>&1 || die 'Sign in with gh auth login first.'
-    if [[ $action == init ]]; then
-        if [[ -z ${SOPS_AGE_KEY_FILE:-} ]]; then
-            printf 'Path to your existing age key file (enter a path only): ' >&2
-            IFS= read -r SOPS_AGE_KEY_FILE </dev/tty || die 'Set SOPS_AGE_KEY_FILE and retry.'
-            case "$SOPS_AGE_KEY_FILE" in
-                '~/'*) SOPS_AGE_KEY_FILE="$HOME/${SOPS_AGE_KEY_FILE:2}" ;;
-            esac
-        fi
-        [[ -f $SOPS_AGE_KEY_FILE && -r $SOPS_AGE_KEY_FILE ]] || die 'Cannot read the age key file.'
-        export SOPS_AGE_KEY_FILE
-    fi
-
     umask 077
     tmp=$(mktemp -d "${TMPDIR:-/tmp}/charter.XXXXXXXX")
     trap 'rm -rf -- "$tmp"' EXIT
