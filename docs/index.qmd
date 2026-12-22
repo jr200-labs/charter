@@ -156,10 +156,10 @@ path is used on subsequent runs unless you pass `--archive`.
 
 ### Backups and key changes
 
-If you configure `backup`, provision a versioned bucket first. Configure the
-AWS CLI locally and set `AWS_ENDPOINT_URL_S3` to the approved endpoint.
-Keep an independent copy and test `restore --snapshot VERSION` with a
-fresh archive path and the recovery key. Each upload reads back that version.
+Run `charter bootstrap backup` to refresh the encrypted archive on this
+computer. Keep a copy offline and store the recovery key separately.
+For recovery, pass the saved file with `--archive` and the matching key
+with `--identity`. Test restoration on a copy before retiring old keys.
 
 Use `adopt --app-id ID --signing-key PATH` for an existing registration.
 Select another brokered App with `--application SLUG`. Use `rotate` with

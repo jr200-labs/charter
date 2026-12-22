@@ -1,6 +1,5 @@
 //! Local setup coordinates existing tools. Declarative inputs never supply commands.
 mod audit;
-mod backup;
 mod cluster;
 mod release;
 mod rotation;
@@ -54,9 +53,6 @@ pub struct Args {
     identity: Option<PathBuf>,
     #[arg(long, global = true)]
     archive: Option<PathBuf>,
-    /// Restore this verified remote version without overwriting a local archive.
-    #[arg(long, global = true)]
-    snapshot: Option<String>,
     #[arg(long, global = true)]
     non_interactive: bool,
     /// Approve the displayed plan without opening the local confirmation page.
@@ -116,7 +112,6 @@ struct Config {
     handover: Option<String>,
     audit: Option<Target>,
     release: Option<release::Release>,
-    backup: Option<backup::Backup>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,9 +168,6 @@ impl Config {
                 && !self.context.starts_with('-'),
             "invalid bootstrap target"
         );
-        if let Some(b) = &self.backup {
-            b.validate()?;
-        }
         if let Some(r) = &self.release {
             r.validate(self)?;
         }
@@ -502,7 +494,7 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         key_path != archive && key_path != archive.with_added_extension("lock"),
         "separate the key and archive paths"
     );
-    let plan = json!({"operation":format!("{:?}",args.action),"proposed_id":args.app_id,"registry_revision":args.registry_revision,"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"key_file":key_path,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":managed,"release":c.release,"backup":c.backup,"snapshot":args.snapshot,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
+    let plan = json!({"operation":format!("{:?}",args.action),"proposed_id":args.app_id,"registry_revision":args.registry_revision,"repository":c.repository,"revision":revision,"branch":c.branch,"context":c.context,"cluster":state,"application":name,"owner":app.owner,"permissions":app.permissions,"organisations":app.installations.keys().collect::<Vec<_>>(),"existing":app.app_id,"archive":archive,"key_file":key_path,"recovery_recipient":c.recovery_recipient,"registry":{"namespace":c.registry.namespace,"service":c.registry.service,"account":c.registry.account,"audience":c.registry.audience,"identity_secret":c.registry.identity_secret},"destinations":c.secrets.iter().map(|d|json!([d.namespace,d.name,d.fields])).collect::<Vec<_>>(),"handover":c.handover,"managed_apps":managed,"release":c.release,"flux_resources":c.flux.as_ref().map(|f|&f.resources)});
     if matches!(args.action, Action::Plan | Action::Status) {
         return Ok(plan);
     }
@@ -533,32 +525,16 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         git::revision(&c)? == revision,
         "the reviewed branch changed, rerun setup"
     );
-    if let Some(b) = &c.backup {
-        audit.measure("backup_preflight", || b.preflight())?;
-    }
     let recovery_key = audit.measure("recovery_key", || {
         let fresh = explicit.is_none()
             && primary
             && !archive.try_exists()?
             && state["identity"] == false
-            && args.snapshot.is_none()
             && (args.action == Action::Adopt
                 || args.action == Action::Init && app.app_id.is_none());
         load_recovery_key(&key_path, c.recovery_recipient.as_deref(), fresh)
     })?;
     let recipient = recovery_key.to_public().to_string();
-    if let Some(version) = &args.snapshot {
-        ensure!(
-            args.action == Action::Restore && !archive.try_exists()?,
-            "remote restore requires restore and a new archive path"
-        );
-        audit.measure("download_snapshot", || {
-            c.backup
-                .as_ref()
-                .context("missing backup destination")?
-                .restore(&target, version, &archive, &recovery_key)
-        })?;
-    }
     let mut recovery = audit.measure("recovery_archive", || {
         let recovery = if archive.try_exists()? {
             Recovery::read(&archive, &recovery_key, &target)?
@@ -581,14 +557,6 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         );
         Ok(recovery)
     })?;
-    let upload = |audit: &mut audit::Audit, recovery: &Recovery| -> Result<()> {
-        if let Some(b) = &c.backup {
-            audit
-                .measure("backup_verify", || b.upload(&recovery.target, &archive))
-                .context("backup pending, keep local archive and retry")?;
-        }
-        Ok(())
-    };
     if recovery.rotating(&args.action)? {
         let mut expected = managed.clone();
         expected.push(name.to_string());
@@ -598,19 +566,12 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         );
         audit.measure("rotate_credentials", || {
             recovery.rotate(&args.action, &cluster, name, |r| {
-                r.save(&archive, &recipient)?;
-                if let Some(b) = &c.backup {
-                    b.upload(&r.target, &archive)?;
-                }
-                Ok(())
+                r.save(&archive, &recipient)
             })
         })?;
         return Ok(
             json!({"status":"rotated","verify":"Check clients after volume refresh, then run repair"}),
         );
-    }
-    if args.action != Action::Restore {
-        upload(audit, &recovery)?;
     }
     let key = recovery.key()?;
     if args.action != Action::Backup {
@@ -644,7 +605,6 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             }
         }
         recovery.save(&archive, &recipient)?;
-        upload(audit, &recovery)?;
         return Ok(
             json!({"archive":archive,"applications":recovery.bundles.keys().collect::<Vec<_>>()}),
         );
@@ -722,7 +682,6 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             .bundles
             .insert(name.to_owned(), STANDARD.encode(candidate));
         recovery.save(&archive, &recipient)?;
-        upload(audit, &recovery)?;
     }
     if !recovery.bundles.contains_key(name) {
         if status["registered"] == true {
@@ -757,7 +716,6 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
             })?;
         }
         recovery.save(&archive, &recipient)?;
-        upload(audit, &recovery)?;
     }
     let sealed = STANDARD.decode(&recovery.bundles[name])?;
     if let Some((url, access)) = app.variables_step(name) {
@@ -894,7 +852,6 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
     if args.action == Action::Restore {
         recovery.cluster_uid = uid.into();
         recovery.save(&archive, &recipient)?;
-        upload(audit, &recovery)?;
     }
     Ok(
         json!({"status":"ready","mode":c.release.as_ref().map(|r|&r.mode),"application":name,"archive":archive,"handover":c.handover}),
