@@ -428,6 +428,7 @@ impl Cluster<'_> {
                 "/api/v1/namespaces/{}/services/http:{}:http/proxy/metrics",
                 t.namespace, t.deployment
             );
+            let mut scan_status = "Metrics unavailable through the service proxy".to_owned();
             for _ in 0..60 {
                 if let Ok(bytes) = self.kubectl(&["get", "--raw", &path], None) {
                     let text = String::from_utf8(bytes)?;
@@ -440,19 +441,28 @@ impl Cluster<'_> {
                             )
                         })
                     });
-                    if loaded
-                        && policy
-                            .organisations
-                            .keys()
-                            .all(|org| healthy(&text, org, charter_runtime::now()))
-                    {
+                    let pending: Vec<_> = policy
+                        .organisations
+                        .keys()
+                        .filter(|org| !healthy(&text, org, charter_runtime::now()))
+                        .map(String::as_str)
+                        .collect();
+                    if loaded && pending.is_empty() {
                         return Ok(());
                     }
+                    scan_status = if loaded {
+                        format!("Awaiting successful scans for {}", pending.join(", "))
+                    } else {
+                        "Charter metrics do not show the expected policy revision and mode".into()
+                    };
                 }
                 std::thread::sleep(std::time::Duration::from_secs(5));
             }
             bail!(
-                "waiting for a successful scan in each organisation, check service proxy access and scan history"
+                "Registration complete. {scan_status}. Check Charter scan history or run kubectl --context {} -n {} logs deployment/{} for the failing operation.",
+                self.0.context,
+                t.namespace,
+                t.deployment
             );
         }
         Ok(())
