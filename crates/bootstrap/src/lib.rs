@@ -860,7 +860,12 @@ fn execute(args: &Args, audit: &mut audit::Audit) -> Result<Value> {
         let url = audit.measure("propose_change", || {
             git::propose(&c, &revision, &raw, &lock, name, &report)
         })?;
-        eprintln!("Review the configuration change at {url}");
+        eprintln!("Merge the configuration PR once its checks pass: {url}");
+        if !args.non_interactive {
+            eprintln!(
+                "Waiting up to 10 minutes for the merge. If setup exits, rerun it after merging."
+            );
+        }
         if args.non_interactive || !git::wait(&c, &raw, &lock, name, &report)? {
             return Ok(json!({"pending":"merge","url":url}));
         }
