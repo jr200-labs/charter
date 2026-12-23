@@ -35,6 +35,7 @@ pub struct Github {
     token: String,
     write: bool,
     rulesets: Option<RulesetCredential>,
+    repository_rulesets: Option<(String, String)>,
 }
 
 struct RulesetCredential {
@@ -109,6 +110,21 @@ fn ruleset_read(method: &str, path: &str, base: &str) -> bool {
                 .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
     }
 }
+fn repository_ruleset_scope(org: &str, method: &str, path: &str) -> Option<Value> {
+    if method != "GET" {
+        return None;
+    }
+    let [owner, repo, "rulesets", id] =
+        &path.strip_prefix("/repos/")?.split('/').collect::<Vec<_>>()[..]
+    else {
+        return None;
+    };
+    if *owner != org || !valid(repo) || id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(json!({"repositories":[repo],"permissions":{"administration":"write"}}))
+}
+
 impl Github {
     pub fn connect(org: &str, policy: &charter_core::Policy, write: bool) -> Result<Self> {
         let config = policy
@@ -145,6 +161,7 @@ impl Github {
             .user_agent("charter")
             .build()?;
         let mut rulesets = None;
+        let mut repository_rulesets = None;
         let token = if let Ok(url) = env::var("CHARTER_BROKER") {
             let alias = policy
                 .controller_app
@@ -156,6 +173,16 @@ impl Github {
                 })
                 .context("missing broker alias")?;
             let url = format!("{}/token/{alias}", url.trim_end_matches('/'));
+            if !write
+                && policy.controller_app.as_ref().is_some_and(|app| {
+                    policy.applications[app]
+                        .permissions
+                        .get("administration")
+                        .is_some_and(|level| level == "write")
+                })
+            {
+                repository_rulesets = Some((org.to_owned(), url.clone()));
+            }
             if !write
                 && config.scope != charter_core::Scope::Repository
                 && policy.controller_app.as_ref().is_some_and(|app| {
@@ -184,6 +211,7 @@ impl Github {
             token,
             write,
             rulesets,
+            repository_rulesets,
         })
     }
 }
@@ -196,13 +224,38 @@ impl Api for Github {
                 "github_write"
             },
             None,
-            || self.exchange(method, path, body),
+            || {
+                let live = self.exchange(method, path, body, None)?;
+                if live.get("bypass_actors").is_none()
+                    && let Some((org, url)) = &self.repository_rulesets
+                    && let Some(scope) = repository_ruleset_scope(org, method, path)
+                {
+                    return diagnostics::observe(
+                        "github_repository_ruleset_read",
+                        Some(path),
+                        || {
+                            let token = broker_token(&self.client, url, &scope).context(
+                                "request repository-scoped token for ruleset bypass verification",
+                            )?;
+                            ensure!(!token.trim().is_empty(), "empty ruleset credential");
+                            self.exchange(method, path, None, Some(&token))
+                        },
+                    );
+                }
+                Ok(live)
+            },
         )
     }
 }
 
 impl Github {
-    fn exchange(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+    fn exchange(
+        &self,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+        credential: Option<&str>,
+    ) -> Result<Value> {
         ensure!(
             path.starts_with('/') && !path.contains(".."),
             "invalid path"
@@ -211,7 +264,7 @@ impl Github {
             self.write || matches!(method, "GET" | "HEAD"),
             "scan client only permits read requests"
         );
-        let mut token = &self.token;
+        let mut token = credential.unwrap_or(&self.token);
         // GitHub accepts Organization Administration write for these reads.
         // The separate credential is bound to this organization's ruleset GETs.
         if let Some(scope) = &self.rulesets
@@ -230,7 +283,8 @@ impl Github {
             token = scope
                 .token
                 .get()
-                .context("missing organization ruleset credential")?;
+                .context("missing organization ruleset credential")?
+                .as_str();
         }
         for attempt in 0..3 {
             let mut b = self
@@ -299,4 +353,26 @@ fn ruleset_credential_is_limited_to_org_reads() {
         base
     ));
     assert!(!ruleset_read("POST", base, base));
+}
+
+#[test]
+fn repository_ruleset_fallback_is_scoped_to_one_repository_and_read() {
+    let path = "/repos/example/demo/rulesets/123";
+    assert_eq!(
+        repository_ruleset_scope("example", "GET", path),
+        Some(json!({"repositories":["demo"],"permissions":{"administration":"write"}}))
+    );
+    for (org, method, path) in [
+        ("other", "GET", path),
+        ("example", "PUT", path),
+        ("example", "GET", "/repos/example/demo/rulesets"),
+        (
+            "example",
+            "GET",
+            "/repos/example/demo/rulesets/123?includes_parents=true",
+        ),
+        ("example", "GET", "/repos/example/../rulesets/123"),
+    ] {
+        assert!(repository_ruleset_scope(org, method, path).is_none());
+    }
 }

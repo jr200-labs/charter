@@ -50,12 +50,16 @@ fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) ->
             row["id"].as_u64().context("missing ruleset id")?
         );
         let mut live = api.get(&path)?;
-        ensure!(
-            live["bypass_actors"].is_array()
-                && live["target"] == target["target"]
-                && live["name"] == target["name"],
-            "cannot verify ruleset ownership or bypasses"
-        );
+        if !live["bypass_actors"].is_array()
+            || live["target"] != target["target"]
+            || live["name"] != target["name"]
+        {
+            return Err(Failure::new(
+                "ruleset_unverified",
+                format!("cannot verify ruleset identity or bypass actors at {path}"),
+            )
+            .into());
+        }
         live.as_object_mut()
             .unwrap()
             .retain(|k, _| target.get(k).is_some());
