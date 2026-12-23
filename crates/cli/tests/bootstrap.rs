@@ -73,10 +73,16 @@ fn review_and_resume_without_mutating_the_cluster() {
     for audit in audits {
         let path = audit.unwrap().path();
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        let readable = fs::read_to_string(path.join("setup.log")).unwrap();
+        assert_eq!(
+            readable.lines().next().unwrap(),
+            format!("Charter v{}", charter_core::version())
+        );
         let log = fs::read_to_string(path.join("events.jsonl")).unwrap();
         assert!(!log.contains("example-governor"));
         assert!(!log.contains("test-cluster"));
         let last: serde_json::Value = serde_json::from_str(log.lines().last().unwrap()).unwrap();
+        assert_eq!(last["version"], charter_core::version());
         outcomes.push(last["outcome"].as_str().unwrap().to_owned());
         let operations = fs::read_to_string(path.join("operations.jsonl")).unwrap();
         assert!(!operations.contains("example-governor"));
@@ -84,6 +90,7 @@ fn review_and_resume_without_mutating_the_cluster() {
         let event: serde_json::Value =
             serde_json::from_str(operations.lines().next().unwrap()).unwrap();
         assert_eq!(event["trace_id"], last["trace_id"]);
+        assert_eq!(event["version"], charter_core::version());
         assert_eq!(event["parent_span_id"], "0000000000000002");
         let metrics = fs::read_to_string(path.join("metrics.prom")).unwrap();
         assert!(metrics.contains("charter_operations_total{operation=\"github_cli\""));
