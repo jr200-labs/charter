@@ -82,3 +82,63 @@ fn release_protections_and_pending_checks() {
             .contains("example.org")
     );
 }
+
+#[test]
+fn publisher_promotion_targets_only_explicit_refs() {
+    struct PublisherRepo;
+    impl Api for PublisherRepo {
+        fn request(&self, method: &str, path: &str, _: Option<&Value>) -> Result<Value> {
+            assert_eq!(method, "GET");
+            let repo = json!({"name":"tools","id":9,"archived":false,"owner":{"login":"demo"},"private":false,"default_branch":"main","size":0});
+            match path.split('?').next().unwrap() {
+                "/orgs/demo" => Ok(json!({"id":7})),
+                "/orgs/demo/repos" => Ok(json!([repo])),
+                "/repos/demo/tools" => Ok(repo),
+                "/repos/demo/tools/rulesets" => Ok(json!([])),
+                "/repos/demo/tools/immutable-releases" => Ok(json!({"enabled":true})),
+                "/repos/demo/tools/actions/variables/BOT_ID" => Ok(json!({"value":"123"})),
+                _ => anyhow::bail!("unexpected path {path}"),
+            }
+        }
+    }
+    let source = br#"{
+        "apiVersion":"charter/v1",
+        "defaults":{},
+        "organisations":{"demo":{"scope":"repository","publishers":{"tools":{
+            "repository_id":9,"app_id":123,"tag":"refs/tags/v*","prefix":"release","variable":"BOT_ID",
+            "promotion":{"ruleset":"tools-org-promotion","refs":["refs/heads/org-demo"]}
+        }}}}
+    }"#;
+    let policy = Policy::parse(source).unwrap();
+    let plan = scan(&PublisherRepo, &policy, "demo", None).unwrap();
+    let rule = plan["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["rule"] == "tools-org-promotion")
+        .unwrap();
+    assert_eq!(rule["automatic"], false);
+    assert_eq!(rule["repo"], "/repos/demo/tools");
+    assert_eq!(rule["payload"]["target"], "branch");
+    assert_eq!(
+        rule["payload"]["conditions"]["ref_name"]["include"],
+        json!(["refs/heads/org-demo"])
+    );
+    assert_eq!(
+        rule["payload"]["bypass_actors"],
+        json!([
+            {"actor_type":"Integration", "actor_id":123, "bypass_mode":"always"}
+        ])
+    );
+    let types: Vec<_> = rule["payload"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(types, ["creation", "update", "deletion"]);
+    let wildcard = std::str::from_utf8(source)
+        .unwrap()
+        .replace("org-demo", "org-*");
+    assert!(Policy::parse(wildcard.as_bytes()).is_err());
+}
