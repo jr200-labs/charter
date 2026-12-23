@@ -1,9 +1,14 @@
 use crate::{now, public};
 use anyhow::{Result, ensure};
-use charter_core::diagnostics::Failure;
+use charter_core::diagnostics::{self, Failure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 pub struct Store(Connection);
+
+pub struct ScanJob {
+    pub org: String,
+    pub traceparent: Option<String>,
+}
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
         let c = Connection::open(path)?;
@@ -13,9 +18,23 @@ impl Store {
  CREATE TABLE IF NOT EXISTS runs(seq INTEGER PRIMARY KEY,org TEXT,ts INTEGER,status TEXT,data TEXT);
  CREATE TABLE IF NOT EXISTS registrations(name TEXT PRIMARY KEY,state TEXT UNIQUE,policy TEXT,expires INTEGER,bundle BLOB);
  CREATE TABLE IF NOT EXISTS tickets(key TEXT PRIMARY KEY,org TEXT,id TEXT,until INTEGER,state TEXT);")?;
+        let fields: i64 = c.query_row(
+            "SELECT count(*) FROM pragma_table_info('jobs') WHERE name='traceparent'",
+            [],
+            |row| row.get(0),
+        )?;
+        if fields == 0 {
+            c.execute("ALTER TABLE jobs ADD COLUMN traceparent TEXT", [])?;
+        }
         Ok(Self(c))
     }
     pub fn enqueue(&mut self, org: &str, delivery: Option<&str>, delay: u64) -> Result<()> {
+        diagnostics::observe("scan_enqueue", Some(org), || {
+            self.enqueue_job(org, delivery, delay)
+        })
+    }
+
+    fn enqueue_job(&mut self, org: &str, delivery: Option<&str>, delay: u64) -> Result<()> {
         let tx = self.0.transaction()?;
         if let Some(d) = delivery {
             if tx.execute(
@@ -31,14 +50,36 @@ impl Store {
             )?;
         }
         tx.execute(
-            "INSERT INTO jobs VALUES(?,?) ON CONFLICT(org) DO UPDATE SET due=min(due,excluded.due)",
-            params![org, now() + delay],
+            "INSERT INTO jobs(org,due,traceparent) VALUES(?,?,?) ON CONFLICT(org) DO UPDATE SET
+                traceparent=CASE WHEN excluded.due < due THEN excluded.traceparent
+                                ELSE coalesce(traceparent,excluded.traceparent) END,
+                due=min(due,excluded.due)",
+            params![org, now() + delay, diagnostics::traceparent()],
         )?;
         tx.commit()?;
         Ok(())
     }
-    pub fn take(&mut self) -> Result<Option<String>> {
-        Ok(self.0.query_row("UPDATE jobs SET due=? WHERE org=(SELECT org FROM jobs WHERE due<=? ORDER BY due,org LIMIT 1) RETURNING org",params![now()+120,now()],|r|r.get(0)).optional()?)
+    pub fn take(&mut self) -> Result<Option<ScanJob>> {
+        Ok(self.0.query_row(
+            "UPDATE jobs SET due=? WHERE org=(SELECT org FROM jobs WHERE due<=? ORDER BY due,org LIMIT 1)
+             RETURNING org,traceparent",
+            params![now()+120,now()],
+            |r| Ok(ScanJob { org: r.get(0)?, traceparent: r.get(1)? }),
+        ).optional()?)
+    }
+
+    pub fn queue_metrics(&self) -> Result<String> {
+        let now = now();
+        let (ready, deferred, oldest): (u64, u64, Option<u64>) = self.0.query_row(
+            "SELECT count(CASE WHEN due<=?1 THEN 1 END), count(CASE WHEN due>?1 THEN 1 END),
+                    min(CASE WHEN due<=?1 THEN due END) FROM jobs",
+            [now],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        Ok(format!(
+            "# TYPE charter_scan_queue_jobs gauge\ncharter_scan_queue_jobs{{state=\"ready\"}} {ready}\ncharter_scan_queue_jobs{{state=\"deferred\"}} {deferred}\n# TYPE charter_scan_queue_oldest_ready_seconds gauge\ncharter_scan_queue_oldest_ready_seconds {}\n",
+            oldest.map_or(0, |due| now.saturating_sub(due)),
+        ))
     }
     pub fn finish(&self, org: &str) -> Result<()> {
         self.0.execute(
@@ -57,6 +98,12 @@ impl Store {
     pub fn metrics(&self, org: &str) -> Result<String> {
         let last:Option<(u64,String,String)>=self.0.query_row("SELECT ts,status,data FROM runs WHERE org=? AND status IN ('scanned','failed') ORDER BY seq DESC LIMIT 1",[org],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
         let (ts, status, data) = last.unwrap_or((0, String::new(), "null".into()));
+        let apply: Option<(u64, String)> = self.0.query_row(
+            "SELECT ts,status FROM runs WHERE org=? AND status IN ('applied','apply_failed') ORDER BY seq DESC LIMIT 1",
+            [org],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let (apply_at, apply_status) = apply.unwrap_or_default();
         let v: Value = serde_json::from_str(&data)?;
         let count = v["inventory"]
             .as_array()
@@ -65,8 +112,9 @@ impl Store {
             .filter(|r| r["state"] != "compliant" && r["state"] != "excluded")
             .count();
         Ok(format!(
-            "charter_last_attempt_seconds{{org={org:?}}} {ts}\ncharter_scan_failed{{org={org:?}}} {}\ncharter_attention_repositories{{org={org:?}}} {count}\n",
-            u8::from(status != "scanned")
+            "charter_last_attempt_seconds{{org={org:?}}} {ts}\ncharter_scan_failed{{org={org:?}}} {}\ncharter_attention_repositories{{org={org:?}}} {count}\ncharter_last_apply_seconds{{org={org:?}}} {apply_at}\ncharter_apply_failed{{org={org:?}}} {}\n",
+            u8::from(status != "scanned"),
+            u8::from(apply_status == "apply_failed")
         ))
     }
     pub fn history(&self, org: &str) -> Result<Value> {
@@ -95,8 +143,13 @@ impl Store {
 #[test]
 fn durable() {
     let mut s = Store::open(":memory:").unwrap();
-    s.enqueue("example", Some("a"), 0).unwrap();
-    assert!(s.take().unwrap().is_some());
+    let inbound = "00-11111111111111111111111111111111-2222222222222222-01";
+    diagnostics::with_traceparent(Some(inbound), || s.enqueue("example", Some("a"), 0)).unwrap();
+    let job = s.take().unwrap().unwrap();
+    assert_eq!(job.org, "example");
+    let trace = job.traceparent.unwrap();
+    assert!(trace.starts_with("00-11111111111111111111111111111111-"));
+    assert!(s.queue_metrics().unwrap().contains("state=\"deferred\"} 1"));
     s.finish("example").unwrap();
     s.enqueue("example", Some("a"), 0).unwrap();
     assert!(s.take().unwrap().is_none());

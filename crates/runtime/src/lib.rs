@@ -39,7 +39,13 @@ fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) ->
     let list = api.list(&format!("{base}?includes_parents=false"))?;
     let mut items = list.iter().filter(|x| x["name"] == desired["name"]);
     let first = items.next();
-    ensure!(items.next().is_none(), "duplicate ruleset");
+    ensure!(
+        items.next().is_none(),
+        Failure::new(
+            "duplicate_ruleset",
+            "More than one ruleset has the required name"
+        )
+    );
     let mut target = desired.clone();
     canonical(&mut target);
     let mut before = Value::Null;
@@ -81,7 +87,10 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
 }
 
 fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Result<Value> {
-    let o = p.organisations.get(org).context("unknown organisation")?;
+    let o = p.organisations.get(org).context(Failure::new(
+        "unknown_organisation",
+        "Organisation is outside the loaded policy",
+    ))?;
     let info = api.get(&format!("/orgs/{org}"))?;
     let paid = match o.scope {
         Scope::Organisation => true,
@@ -89,10 +98,19 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
         Scope::Auto => match info["plan"]["name"].as_str() {
             Some("free") => false,
             Some("team" | "business" | "enterprise") => true,
-            _ => anyhow::bail!("unknown plan, set scope explicitly"),
+            _ => anyhow::bail!(Failure::new(
+                "unknown_github_plan",
+                "GitHub plan is unavailable; configure the ruleset scope explicitly"
+            )),
         },
     };
-    ensure!(info["id"].as_u64().is_some(), "missing organisation id");
+    ensure!(
+        info["id"].as_u64().is_some(),
+        Failure::new(
+            "organisation_unverified",
+            "GitHub omitted the organisation ID"
+        )
+    );
     let mut changes = vec![];
     let mut inventory = vec![];
     let global: BTreeSet<_> = p
@@ -127,7 +145,10 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
         let seen: BTreeSet<_> = installed.iter().map(|r| r["id"].as_u64()).collect();
         ensure!(
             expected == seen && !seen.contains(&None),
-            "installation coverage mismatch"
+            Failure::new(
+                "installation_coverage_mismatch",
+                "Controller installation repositories differ from the organisation inventory"
+            )
         );
     }
     repos.sort_by_key(|r| r["id"].as_u64());
@@ -139,13 +160,22 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                 && repo["owner"]["login"]
                     .as_str()
                     .is_some_and(|x| x.eq_ignore_ascii_case(org)),
-            "repository outside scope"
+            Failure::new(
+                "repository_scope_mismatch",
+                "GitHub returned a repository outside the requested organisation"
+            )
         );
         if filter.is_some_and(|f| f != name) {
             continue;
         }
         let id = repo["id"].as_u64().context("missing id")?;
-        ensure!(ids.insert(id), "unstable inventory");
+        ensure!(
+            ids.insert(id),
+            Failure::new(
+                "inventory_unstable",
+                "GitHub returned a duplicate repository ID"
+            )
+        );
         if repo["archived"] == true || o.exclude_forks && repo["fork"] == true {
             inventory.push(json!({"id":id,"name":name,"state":"excluded"}));
             continue;
@@ -154,7 +184,10 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
         let live = api.get(&base)?;
         ensure!(
             live["id"] == id && live["archived"] == false,
-            "repository changed"
+            Failure::new(
+                "repository_changed",
+                "Repository changed while the inventory was being read"
+            )
         );
         let effective = p.resolve(org, name, id, now())?;
         let unavailable_auto_merge = info["plan"]["name"] == "free"
@@ -224,7 +257,10 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                 desired["conditions"]["repository_name"].is_null()
                     || desired["conditions"]["repository_name"]
                         == json!({"include":["~ALL"],"exclude":[]}),
-                "cannot expand a restricted rule"
+                Failure::new(
+                    "restricted_ruleset",
+                    "A restricted organisation rule cannot be expanded to repository rules"
+                )
             );
             desired["conditions"]
                 .as_object_mut()
@@ -314,11 +350,20 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                 inventory.iter().any(|r| r["name"] == *name
                     && r["id"] == publisher.repository_id
                     && r["state"] != "excluded"),
-                "missing release repository"
+                Failure::new(
+                    "publisher_repository_missing",
+                    "The declared publisher repository ID is absent from the inventory"
+                )
             );
         }
     }
-    ensure!(!inventory.is_empty(), "empty or inaccessible inventory");
+    ensure!(
+        !inventory.is_empty(),
+        Failure::new(
+            "empty_inventory",
+            "GitHub returned no eligible repositories"
+        )
+    );
     let applications = apps::audit(api, p, org)?;
     let mut plan = json!({"applications":applications,"org":org,"org_id":info["id"],"scope":filter,"policy":hash(p),"inventory":inventory,"changes":changes});
     plan["id"] = json!(hash(&plan));

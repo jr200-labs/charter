@@ -6,6 +6,7 @@ brokerAudience: charter
 mode: observe
 storage: 2Gi
 policyRevision: ""
+traceEndpoint: ""
 
 registration:
   callback: ""

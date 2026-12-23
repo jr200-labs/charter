@@ -67,6 +67,9 @@ spec:
             failureThreshold: 12
           env:
             - {name: CHARTER_MODE, value: {{ .Values.mode | quote }}}
+            {{- if .Values.traceEndpoint }}
+            - {name: OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, value: {{ .Values.traceEndpoint | quote }}}
+            {{- end }}
             {{- if .Values.registration.callback }}
             - {name: CHARTER_CALLBACK_URL, value: {{ .Values.registration.callback | quote }}}
             - {name: CHARTER_RECIPIENT_FILE, value: /credentials/recipient}

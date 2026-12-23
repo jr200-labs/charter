@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use sha2::Sha256;
 use std::{env, fs, io::Read, sync::Arc, time::Duration};
 use tiny_http::{Header, Request, Response, Server};
+mod trace_export;
 fn verify(secret: &[u8], body: &[u8], sig: &str) -> bool {
     let mut m = Hmac::<Sha256>::new_from_slice(secret).unwrap();
     m.update(body);
@@ -174,10 +175,16 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
             ensure!(
                 latest["status"] == "scanned"
                     && latest["time"].as_u64().unwrap_or(0) + 3600 > now(),
-                "refresh required"
+                diagnostics::Failure::new(
+                    "refresh_required",
+                    "No recent successful scan is available"
+                )
             );
             let plan = &latest["data"];
-            ensure!(plan["policy"] == charter_core::hash(p), "policy changed");
+            ensure!(
+                plan["policy"] == charter_core::hash(p),
+                diagnostics::Failure::new("policy_changed", "Policy changed since the last scan")
+            );
             let approval = s.issue(org, plan["id"].as_str().context("id")?)?;
             Ok(json!({"plan":plan,"approval":approval}))
         }
@@ -254,6 +261,7 @@ fn route(r: &Request) -> &'static str {
 }
 
 pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
+    trace_export::start();
     let started = now();
     let mut s = Store::open(&db)?;
     secret("CHARTER_READ_FILE")?;
@@ -272,53 +280,63 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                 }
                 next = now() + 3600;
             }
-            if let Some(org) = queue.take()? {
+            if let Some(job) = queue.take()? {
                 let _guard = worker.lock().unwrap();
+                let org = job.org;
                 let mut trace_id = None;
-                let result = diagnostics::observe("scan", Some(&org), || -> Result<Value> {
-                    trace_id = diagnostics::trace_id();
-                    let o = policy
-                        .organisations
-                        .get(&org)
-                        .context("removed organisation")?;
-                    let api = Github::connect(&org, &policy, false)?;
-                    let plan = scan(&api, &policy, &org, None)?;
-                    if writes()
-                        && o.automate
-                        && plan["changes"]
-                            .as_array()
-                            .unwrap()
-                            .iter()
-                            .any(|c| c["automatic"] == true)
-                    {
-                        queue.record(&org, "automatic", &plan)?;
-                        return apply(
-                            &Github::connect(&org, &policy, true)?,
-                            &policy,
-                            &org,
-                            None,
-                            plan["id"].as_str().unwrap(),
-                            true,
-                        );
-                    }
-                    Ok(plan)
+                let mut scan_parent = None;
+                let result = diagnostics::with_traceparent(job.traceparent.as_deref(), || {
+                    diagnostics::observe("scan", Some(&org), || -> Result<Value> {
+                        trace_id = diagnostics::trace_id();
+                        scan_parent = diagnostics::traceparent();
+                        let o = policy
+                            .organisations
+                            .get(&org)
+                            .context("removed organisation")?;
+                        let api = Github::connect(&org, &policy, false)?;
+                        let plan = scan(&api, &policy, &org, None)?;
+                        if writes()
+                            && o.automate
+                            && plan["changes"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|c| c["automatic"] == true)
+                        {
+                            queue.record(&org, "automatic", &plan)?;
+                            return apply(
+                                &Github::connect(&org, &policy, true)?,
+                                &policy,
+                                &org,
+                                None,
+                                plan["id"].as_str().unwrap(),
+                                true,
+                            );
+                        }
+                        Ok(plan)
+                    })
                 });
-                match result {
-                    Ok(mut v) => {
-                        v["trace_id"] = json!(trace_id);
-                        queue.record(&org, "scanned", &v)?;
-                        queue.finish(&org)?;
-                    }
-                    Err(e) => {
-                        queue.record(
-                            &org,
-                            "failed",
-                            &json!({
-                                "trace_id": trace_id, "failure": diagnostics::failure(&e)
-                            }),
-                        )?;
-                    }
-                }
+                diagnostics::with_traceparent(scan_parent.as_deref(), || {
+                    diagnostics::observe("scan_record", Some(&org), || {
+                        match result {
+                            Ok(mut v) => {
+                                v["trace_id"] = json!(trace_id);
+                                queue.record(&org, "scanned", &v)?;
+                                queue.finish(&org)?;
+                            }
+                            Err(e) => {
+                                queue.record(
+                                    &org,
+                                    "failed",
+                                    &json!({
+                                        "trace_id": trace_id, "failure": diagnostics::failure(&e)
+                                    }),
+                                )?;
+                            }
+                        }
+                        Ok(())
+                    })
+                })?;
             } else {
                 std::thread::sleep(Duration::from_secs(1))
             }
@@ -335,10 +353,20 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                 );
                 text.push_str(&format!("charter_started_seconds {started}\n"));
                 text.push_str(&diagnostics::metrics());
+                text.push_str(&s.queue_metrics()?);
+                text.push_str(&trace_export::metrics());
                 for org in p.organisations.keys() {
                     text.push_str(&s.metrics(org)?);
                 }
-                let _ = r.respond(Response::from_string(text));
+                let _ = r.respond(
+                    Response::from_string(text).with_header(
+                        Header::from_bytes(
+                            "Content-Type",
+                            "text/plain; version=0.0.4; charset=utf-8",
+                        )
+                        .unwrap(),
+                    ),
+                );
                 continue;
             }
             let _guard = if r.url().ends_with("/apply") {
@@ -347,15 +375,20 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                 None
             };
             let operation = route(&r);
-            let result = diagnostics::observe(operation, None, || {
-                if r.url().ends_with("/apply") && _guard.is_none() {
-                    Err(
-                        diagnostics::Failure::new("busy", "another scan or apply is running")
-                            .into(),
-                    )
-                } else {
-                    handle(&mut r, &p, &mut s)
-                }
+            let incoming = header(&r, "traceparent");
+            let mut trace = String::new();
+            let result = diagnostics::with_traceparent(Some(&incoming), || {
+                diagnostics::observe(operation, None, || {
+                    trace = diagnostics::trace_id().unwrap_or_default();
+                    if r.url().ends_with("/apply") && _guard.is_none() {
+                        Err(
+                            diagnostics::Failure::new("busy", "another scan or apply is running")
+                                .into(),
+                        )
+                    } else {
+                        handle(&mut r, &p, &mut s)
+                    }
+                })
             });
             let (code, v) = match result {
                 Ok(v) => (200, v),
@@ -364,6 +397,7 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
             if r.respond(
                 Response::from_string(v.to_string())
                     .with_status_code(code)
+                    .with_header(Header::from_bytes("X-Charter-Trace-Id", trace).unwrap())
                     .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
                     .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap())
                     .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
