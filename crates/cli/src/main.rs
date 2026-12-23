@@ -5,6 +5,7 @@ use charter_runtime::{public, scan, store::Store};
 use clap::{Parser, Subcommand};
 use serde_json::json;
 #[derive(Parser)]
+#[command(version = charter_core::version())]
 struct Args {
     #[arg(long, default_value = "charter.yaml")]
     policy: String,

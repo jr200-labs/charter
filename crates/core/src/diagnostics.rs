@@ -115,7 +115,7 @@ pub fn observe<T>(
         entry.1 += elapsed.as_secs_f64();
     }
     let event = json!({
-        "timestamp_ms":timestamp.as_millis(), "operation":operation,
+        "timestamp_ms":timestamp.as_millis(), "version":crate::version(), "operation":operation,
         "target": if context.file.is_some() { None } else { target }, "outcome":outcome,
         "trace_id":context.trace, "span_id":context.span,
         "parent_span_id":parent.map(|p| p.span), "duration_us":elapsed.as_micros(),

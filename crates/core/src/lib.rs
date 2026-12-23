@@ -6,6 +6,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap as Map, BTreeSet as Set};
+/// The release version compiled into this build, including standalone binaries.
+pub fn version() -> &'static str {
+    static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let manifest: Value =
+            serde_json::from_str(include_str!("../../../.release-please-manifest.json"))
+                .expect("valid release manifest");
+        let version = manifest["."].as_str().expect("release version");
+        assert!(
+            version.split('.').count() == 3
+                && version.split('.').all(|component| !component.is_empty()
+                    && component.bytes().all(|byte| byte.is_ascii_digit())),
+            "expected a numeric release version"
+        );
+        version.to_owned()
+    });
+    &VERSION
+}
+
 pub type Fields = Map<String, bool>;
 #[derive(Default, Debug, Deserialize, Serialize, Clone)]
 #[serde(default, deny_unknown_fields)]

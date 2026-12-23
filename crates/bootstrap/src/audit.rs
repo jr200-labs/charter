@@ -28,7 +28,11 @@ impl Audit {
         std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
         builder.recursive(true).create(&directory)?;
         let log = fs::File::create_new(directory.join("events.jsonl"))?;
-        let readable = fs::File::create_new(directory.join("setup.log"))?;
+        let mut readable = fs::File::create_new(directory.join("setup.log"))?;
+        let version = charter_core::version();
+        writeln!(readable, "Charter v{version}")?;
+        readable.sync_data()?;
+        eprintln!("Charter v{version}");
         eprintln!("Setup log: {}", directory.join("setup.log").display());
         Ok(Self {
             directory,
@@ -74,7 +78,7 @@ impl Audit {
         }
         let event = json!({
             "timestamp_ms": SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis(),
-            "action":self.action, "reason":reason, "trace_id":self.trace, "span_id":format!("{span:016x}"),
+            "action":self.action, "version":charter_core::version(), "reason":reason, "trace_id":self.trace, "span_id":format!("{span:016x}"),
             "parent_span_id": (!root).then_some("0000000000000001"),
             "target":self.target,"step":step,"outcome":outcome,
             "duration_us":elapsed.as_micros()

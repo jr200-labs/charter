@@ -76,8 +76,9 @@ fn page(
     let host = server.server_addr().to_string();
     let path = format!("/{}", apps::nonce()?);
     let url = format!("http://{host}{path}");
+    let version = charter_core::version();
     let html = format!(
-        r#"<!doctype html><meta charset=utf-8><title>Charter setup</title><style>body{{font:17px/1.5 system-ui;max-width:44rem;margin:6vh auto;padding:1rem;color:#142b36}}pre{{overflow:auto;background:#eff5f6;padding:1rem}}button{{background:#12564f;color:white;border:0;padding:1rem 1.5rem;border-radius:.4rem;font:inherit}}</style><strong>Charter / Setup</strong><h1>{title}</h1>{body}<form method=post><button>{button}</button></form>"#
+        r#"<!doctype html><meta charset=utf-8><title>Charter setup</title><style>body{{font:17px/1.5 system-ui;max-width:44rem;margin:6vh auto;padding:1rem;color:#142b36}}pre{{overflow:auto;background:#eff5f6;padding:1rem}}button{{background:#12564f;color:white;border:0;padding:1rem 1.5rem;border-radius:.4rem;font:inherit}}</style><strong>Charter v{version} / Setup</strong><h1>{title}</h1>{body}<form method=post><button>{button}</button></form>"#
     );
     eprintln!("Open {url} on this computer within ten minutes.");
     let _ = Command::new(if cfg!(target_os = "macos") {
@@ -114,9 +115,10 @@ fn serve(
             if r.method().as_str() == "POST" && matches("Origin", &format!("http://{host}")) {
                 match check() {
                     Ok(None) => {
-                        r.respond(Response::from_string(
-                            "Confirmed. Follow progress in your terminal.",
-                        ))?;
+                        r.respond(Response::from_string(format!(
+                            "Charter v{}\nConfirmed. Follow progress in your terminal.",
+                            charter_core::version()
+                        )))?;
                         return Ok(());
                     }
                     Ok(Some(message)) => {
@@ -126,7 +128,7 @@ fn serve(
                     Err(error) => {
                         let _ = r.respond(
                             Response::from_string(
-                                "Check failed. See the terminal for details and rerun setup.",
+                                format!("Charter v{}\nCheck failed. See the terminal for details and rerun setup.", charter_core::version()),
                             )
                             .with_status_code(502),
                         );

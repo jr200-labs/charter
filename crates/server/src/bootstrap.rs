@@ -35,8 +35,9 @@ pub fn start(
         .replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('"', "&quot;");
+    let version = charter_core::version();
     let html = format!(
-        r#"<!doctype html><meta charset="utf-8"><title>Register application</title><form method="post" action="{}"><input type="hidden" name="manifest" value="{manifest}"><button>Create {name} in {}</button></form>"#,
+        r#"<!doctype html><meta charset="utf-8"><title>Register application</title><p>Charter v{version}</p><form method="post" action="{}"><input type="hidden" name="manifest" value="{manifest}"><button>Create {name} in {}</button></form>"#,
         form["action"].as_str().unwrap(),
         a.owner
     );
@@ -76,12 +77,12 @@ pub fn start(
                 let encrypted = apps::convert(a, name, &code, &key)?;
                 save(&encrypted)?;
                 if a.variables_step(name).is_some() {
-                    let _=r.respond(Response::from_string("Registration saved. Follow the next setup prompt to enable Variables before installation."));
+                    let _=r.respond(Response::from_string(format!("Charter v{version}\nRegistration saved. Follow the next setup prompt to enable Variables before installation.")));
                     return Ok(());
                 }
                 let link = a.install_url(name);
                 let _ = r.respond(Response::from_string(format!(
-                    "Registration saved. Install the app in each configured organisation at {link}"
+                    "Charter v{version}\nRegistration saved. Install the app in each configured organisation at {link}"
                 )));
                 return Ok(());
             }
