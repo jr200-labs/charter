@@ -152,16 +152,35 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
             live["id"] == id && live["archived"] == false,
             "repository changed"
         );
-        let mut effective = p.resolve(org, name, id, now())?;
+        let effective = p.resolve(org, name, id, now())?;
         let unavailable_auto_merge = info["plan"]["name"] == "free"
             && live["private"] == true
             && live.get("allow_auto_merge").is_none()
-            && effective.settings.remove("allow_auto_merge").is_some();
+            && effective.settings.contains_key("allow_auto_merge");
+        let unverified_settings: Vec<_> = effective
+            .settings
+            .keys()
+            .filter(|key| {
+                live.get(*key).is_none()
+                    && !(unavailable_auto_merge && key.as_str() == "allow_auto_merge")
+            })
+            .collect();
+        // Keep the requested settings in the plan. Only settings with an observed
+        // value can be compared or appear in a patch.
+        let observed = charter_core::Effective {
+            settings: effective
+                .settings
+                .iter()
+                .filter(|(key, _)| live.get(*key).is_some())
+                .map(|(key, value)| (key.clone(), *value))
+                .collect(),
+            ..Default::default()
+        };
         let start = changes.len();
         if let Some(publisher) = o.publishers.get(name) {
             release::inspect(api, &base, id, publisher, &mut changes)?;
         }
-        let delta = patch(&live, &effective).map_err(|error| {
+        let delta = patch(&live, &observed).map_err(|error| {
             Failure::new(
                 "repository_settings",
                 format!("check repository settings for {org}/{name}: {error}"),
@@ -169,8 +188,9 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
         })?;
         let protected = o.protected.contains(name)
             || o.publishers.contains_key(name)
-            || effective.exception_expired;
-        let current: Value = effective
+            || effective.exception_expired
+            || !unverified_settings.is_empty();
+        let current: Value = observed
             .settings
             .keys()
             .map(|k| (k.clone(), live[k].clone()))
@@ -265,7 +285,9 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                 }
             }
         }
-        let state = if unsupported || unavailable_auto_merge {
+        let state = if !unverified_settings.is_empty() {
+            "unverified"
+        } else if unsupported || unavailable_auto_merge {
             "unsupported"
         } else if effective.exception_expired {
             "expired"
@@ -276,7 +298,11 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
         } else {
             "compliant"
         };
-        inventory.push(json!({"id":id,"name":name,"current":current,"effective":effective,"state":state,"pending":pending,"unsupported_settings":if unavailable_auto_merge {vec!["allow_auto_merge"]} else {vec![]}}));
+        let mut item = json!({"id":id,"name":name,"current":current,"effective":effective,"state":state,"pending":pending,"unsupported_settings":if unavailable_auto_merge {vec!["allow_auto_merge"]} else {vec![]}});
+        if !unverified_settings.is_empty() {
+            item["unverified_settings"] = json!(unverified_settings);
+        }
+        inventory.push(item);
     }
     if filter.is_none() {
         for (name, publisher) in &o.publishers {
@@ -399,7 +425,7 @@ pub fn apply_until(
 }
 
 #[test]
-fn missing_auto_merge_is_only_unsupported_for_private_free_repositories() {
+fn scans_distinguish_unsupported_and_unverified_settings() {
     struct Fixture {
         plan: &'static str,
         private: bool,
@@ -448,7 +474,33 @@ fn missing_auto_merge_is_only_unsupported_for_private_free_repositories() {
             private: true,
         },
     ] {
-        let error = scan(&fixture, &policy, "example", None).unwrap_err();
-        assert!(format!("{error:#}").contains("missing allow_auto_merge"));
+        let plan = scan(&fixture, &policy, "example", None).unwrap();
+        let item = &plan["inventory"][0];
+        assert_eq!(item["state"], "unverified");
+        assert_eq!(item["unverified_settings"], json!(["allow_auto_merge"]));
+        assert_eq!(item["effective"]["settings"]["allow_auto_merge"], false);
+        assert!(item["current"].get("allow_auto_merge").is_none());
+        assert_eq!(
+            plan["changes"][0]["payload"],
+            json!({"delete_branch_on_merge":true})
+        );
+        assert_eq!(plan["changes"][0]["automatic"], false);
     }
+    let policy = Policy::parse(br#"{"apiVersion":"charter/v1","defaults":{"repositories":{"allow_merge_commit":false}},"organisations":{"example":{"scope":"repository"}}}"#).unwrap();
+    let plan = scan(
+        &Fixture {
+            plan: "team",
+            private: true,
+        },
+        &policy,
+        "example",
+        None,
+    )
+    .unwrap();
+    assert_eq!(plan["inventory"][0]["state"], "unverified");
+    assert_eq!(
+        plan["inventory"][0]["unverified_settings"],
+        json!(["allow_merge_commit"])
+    );
+    assert_eq!(plan["changes"], json!([]));
 }

@@ -250,3 +250,11 @@ For example, a repository settings failure records the repository and missing
 field. An upstream failure records its HTTP status when available. Diagnostics
 omit authorization headers, request bodies, callback query strings and raw
 upstream error bodies. These JSON spans can be collected from service logs.
+
+
+If GitHub omits a managed repository setting, Charter lists it under
+`unverified_settings` and continues checking the repository. The report
+keeps the desired value from policy, excludes the missing field from proposed
+changes and disables automatic changes for that repository. For private
+repositories on GitHub Free, an omitted auto-merge setting is reported as
+`unsupported_settings` because the feature is unavailable.
