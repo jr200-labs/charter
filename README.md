@@ -41,3 +41,15 @@ Run `cargo test --workspace --locked` before opening a pull request. Use made-up
 ## License
 
 [MIT](LICENSE)
+
+## Observability
+
+Charter JSON logs carry a trace ID, operation, duration and classified failure.
+Scan and apply history include the trace ID so you can find the corresponding
+logs. Requests accept W3C trace context and return an `X-Charter-Trace-Id` header.
+The queued scan keeps its parent trace across a restart.
+
+Scrape `/metrics` for operation counts, latency histograms, failure reasons,
+queue depth and the last apply outcome. Set `traceEndpoint` in the chart to
+export spans to an OTLP/HTTP collector. Trace export uses a bounded queue.
+Exporter failures and dropped spans appear in metrics and never block reconciliation.
