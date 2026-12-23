@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.9](https://github.com/jr200-labs/charter/compare/charter-v0.5.8...charter-v0.5.9) (2026-12-23)
+
+
+### Features
+
+* **observability:** correlate charter traces and expose operation metrics ([cd74659](https://github.com/jr200-labs/charter/commit/cd74659c53d892efde69d50af59ad5687529ee0f))
+
+
+### Bug Fixes
+
+* log specific charter apply failures ([ad7d24b](https://github.com/jr200-labs/charter/commit/ad7d24b2cc8324de970c8722de60466350ce1d3b))
+
 ## [0.5.8](https://github.com/jr200-labs/charter/compare/charter-v0.5.7...charter-v0.5.8) (2026-12-23)
 
 
