@@ -183,10 +183,17 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
         }
         ("POST", "apply" | "cancel") if admin => {
             let v: Value = serde_json::from_slice(&buf)?;
-            let id = v["id"].as_str().context("plan")?;
-            let ticket = v["ticket"].as_str().context("ticket")?;
+            let id = v["id"].as_str().ok_or_else(|| {
+                diagnostics::Failure::new("missing_plan", "Approval request lacks a plan ID")
+            })?;
+            let ticket = v["ticket"].as_str().ok_or_else(|| {
+                diagnostics::Failure::new("missing_ticket", "Approval request lacks a plan ticket")
+            })?;
             let cancel = action == "cancel";
-            ensure!(cancel || writes(), "writes disabled");
+            ensure!(
+                cancel || writes(),
+                diagnostics::Failure::new("writes_disabled", "Charter is in observe mode")
+            );
             let until = s
                 .consume(org, id, ticket, cancel)?
                 .min(v["expires"].as_u64().unwrap_or(u64::MAX));
@@ -213,6 +220,11 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
             )?;
             Ok(public(&res?))
         }
+        ("POST", "apply" | "cancel") => Err(diagnostics::Failure::new(
+            "approval_identity_required",
+            "This action requires the Charter approval identity",
+        )
+        .into()),
         _ => anyhow::bail!("request denied"),
     }
 }

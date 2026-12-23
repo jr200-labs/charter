@@ -1,5 +1,6 @@
 use crate::{now, public};
 use anyhow::{Result, ensure};
+use charter_core::diagnostics::Failure;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 pub struct Store(Connection);
@@ -85,7 +86,7 @@ impl Store {
         Ok(json!({"ticket":key,"expires":until,"id":id}))
     }
     pub fn consume(&self, org: &str, id: &str, key: &str, cancel: bool) -> Result<u64> {
-        ensure!(self.0.execute("UPDATE tickets SET state=? WHERE key=? AND org=? AND id=? AND until>? AND state='open'",params![if cancel{"cancelled"}else{"used"},key,org,id,now()])?==1,"invalid or expired approval");
+        ensure!(self.0.execute("UPDATE tickets SET state=? WHERE key=? AND org=? AND id=? AND until>? AND state='open'",params![if cancel{"cancelled"}else{"used"},key,org,id,now()])?==1,Failure::new("invalid_approval", "Approval is invalid, expired, or already used"));
         Ok(self
             .0
             .query_row("SELECT until FROM tickets WHERE key=?", [key], |r| r.get(0))?)

@@ -352,80 +352,139 @@ pub fn apply_until(
     automatic: bool,
     until: u64,
 ) -> Result<Value> {
-    let plan = scan(api, p, org, filter)?;
-    ensure!(plan["id"] == id, "stale plan");
-    if let Some(name) = &p.controller_app {
+    let plan = diagnostics::observe("apply_preflight", Some(org), || {
+        let plan = scan(api, p, org, filter)?;
         ensure!(
-            plan["applications"].as_array().is_some_and(|rows| rows
-                .iter()
-                .any(|r| r["name"] == *name && r["issues"] == json!([]))),
-            "controller installation has drifted"
+            plan["id"] == id,
+            Failure::new(
+                "stale_plan",
+                format!(
+                    "Live preflight produced plan {}; refresh and review before applying",
+                    plan["id"]
+                ),
+            )
         );
-    }
+        if let Some(name) = &p.controller_app {
+            ensure!(
+                plan["applications"].as_array().is_some_and(|rows| rows
+                    .iter()
+                    .any(|r| r["name"] == *name && r["issues"] == json!([]))),
+                Failure::new(
+                    "controller_drift",
+                    "Controller installation did not pass the preflight audit"
+                )
+            );
+        }
+        ensure!(
+            now() < until,
+            Failure::new(
+                "approval_expired",
+                "Approval expired before the first write"
+            )
+        );
+        Ok(plan)
+    })?;
     for c in plan["changes"].as_array().unwrap() {
         if automatic && c["automatic"] != true {
             continue;
         }
-        ensure!(now() < until, "approval expired");
         let path = c["path"].as_str().unwrap();
-        if let Some(repo_id) = c["id"].as_u64() {
-            let live = api.get(
-                c["repo"]
-                    .as_str()
-                    .unwrap_or_else(|| path.split("/rulesets").next().unwrap()),
-            )?;
-            ensure!(
-                live["id"] == repo_id && live["archived"] == false,
-                "repository changed"
-            );
-            if c["special"] == true {
-                ensure!(
-                    api.get(c["read"].as_str().unwrap_or(path))? == c["before"],
-                    "release state changed"
-                );
-                ensure!(now() < until, "approval expired");
-                api.request(
-                    c["method"].as_str().unwrap(),
-                    path,
-                    (!c["payload"].is_null()).then_some(&c["payload"]),
-                )?;
-                continue;
-            }
-            if c["method"] == "PATCH" {
-                for (k, v) in c["before"].as_object().unwrap() {
-                    ensure!(live[k] == *v, "settings changed")
-                }
-            }
-        }
-        if c["method"] == "PUT" {
-            let mut live = api.get(path)?;
-            live.as_object_mut()
-                .context("invalid rule")?
-                .retain(|k, _| c["payload"].get(k).is_some());
-            canonical(&mut live);
-            ensure!(hash(&live) == c["before"], "ruleset changed");
-        }
-        if c["method"] == "POST" {
-            ensure!(
-                !api.list(&format!("{path}?includes_parents=false"))?
-                    .iter()
-                    .any(|r| r["name"] == c["rule"]),
-                "rule already exists"
-            )
-        }
-        ensure!(now() < until, "approval expired");
-        api.request(c["method"].as_str().unwrap(), path, Some(&c["payload"]))?;
+        diagnostics::observe("apply_change", Some(path), || {
+            apply_change(api, c, path, until)
+        })?;
     }
-    let after = scan(api, p, org, filter)?;
-    ensure!(
-        !after["changes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|c| !automatic || c["automatic"] == true),
-        "verification failed, re-plan"
-    );
-    Ok(after)
+    diagnostics::observe("apply_verify", Some(org), || {
+        let after = scan(api, p, org, filter)?;
+        ensure!(
+            !after["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| !automatic || c["automatic"] == true),
+            Failure::new(
+                "verification_failed",
+                "Changes remain after apply; review the refreshed plan"
+            )
+        );
+        Ok(after)
+    })
+}
+
+fn apply_change(api: &dyn Api, c: &Value, path: &str, until: u64) -> Result<()> {
+    let check_expiry = || -> Result<()> {
+        ensure!(
+            now() < until,
+            Failure::new("approval_expired", "Approval expired before this write")
+        );
+        Ok(())
+    };
+    check_expiry()?;
+    if let Some(repo_id) = c["id"].as_u64() {
+        let live = api.get(
+            c["repo"]
+                .as_str()
+                .unwrap_or_else(|| path.split("/rulesets").next().unwrap()),
+        )?;
+        ensure!(
+            live["id"] == repo_id && live["archived"] == false,
+            Failure::new(
+                "repository_changed",
+                "Repository identity or archived status changed since review"
+            )
+        );
+        if c["special"] == true {
+            ensure!(
+                api.get(c["read"].as_str().unwrap_or(path))? == c["before"],
+                Failure::new(
+                    "release_state_changed",
+                    "Release settings changed since review"
+                )
+            );
+            check_expiry()?;
+            api.request(
+                c["method"].as_str().unwrap(),
+                path,
+                (!c["payload"].is_null()).then_some(&c["payload"]),
+            )?;
+            return Ok(());
+        }
+        if c["method"] == "PATCH" {
+            for (k, v) in c["before"].as_object().unwrap() {
+                ensure!(
+                    live[k] == *v,
+                    Failure::new(
+                        "settings_changed",
+                        "Repository settings changed since review"
+                    )
+                )
+            }
+        }
+    }
+    if c["method"] == "PUT" {
+        let mut live = api.get(path)?;
+        live.as_object_mut()
+            .ok_or_else(|| Failure::new("ruleset_unverified", "Cannot read the current ruleset"))?
+            .retain(|k, _| c["payload"].get(k).is_some());
+        canonical(&mut live);
+        ensure!(
+            hash(&live) == c["before"],
+            Failure::new("ruleset_changed", "Ruleset contents changed since review")
+        );
+    }
+    if c["method"] == "POST" {
+        ensure!(
+            !api.list(&format!("{path}?includes_parents=false"))?
+                .iter()
+                .any(|r| r["name"] == c["rule"]),
+            Failure::new(
+                "ruleset_exists",
+                "A ruleset with the planned name already exists"
+            )
+        )
+    }
+    check_expiry()?;
+    api.request(c["method"].as_str().unwrap(), path, Some(&c["payload"]))?;
+    Ok(())
 }
 
 #[test]

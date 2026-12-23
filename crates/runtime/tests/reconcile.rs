@@ -1,7 +1,7 @@
 use anyhow::Result;
-use charter_core::Policy;
+use charter_core::{Policy, diagnostics};
 use charter_github::Api;
-use charter_runtime::{apply, scan};
+use charter_runtime::{apply, apply_until, scan};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 struct Fake {
@@ -38,9 +38,13 @@ fn stale_then_converge() {
     let plan = scan(&api, &p, "demo", None).unwrap();
     let id = plan["id"].as_str().unwrap();
     api.repo.borrow_mut()["id"] = json!(2);
-    assert!(apply(&api, &p, "demo", None, id, false).is_err());
+    let stale = apply(&api, &p, "demo", None, id, false).unwrap_err();
+    assert_eq!(diagnostics::failure(&stale)["kind"], "stale_plan");
     assert_eq!(api.writes.get(), 0);
     api.repo.borrow_mut()["id"] = json!(1);
+    let expired = apply_until(&api, &p, "demo", None, id, false, 0).unwrap_err();
+    assert_eq!(diagnostics::failure(&expired)["kind"], "approval_expired");
+    assert_eq!(api.writes.get(), 0);
     let after = apply(&api, &p, "demo", None, id, true).unwrap();
     assert_eq!(after["changes"], json!([]));
     assert_eq!(api.writes.get(), 1);
