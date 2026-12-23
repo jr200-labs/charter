@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.7](https://github.com/jr200-labs/charter/compare/charter-v0.5.6...charter-v0.5.7) (2026-12-23)
+
+
+### Bug Fixes
+
+* show Charter build version throughout local bootstrap ([2b41bb0](https://github.com/jr200-labs/charter/commit/2b41bb0de01736467bf01f9c59d9b81a4fec129a))
+* show Charter build version throughout local bootstrap ([888aa77](https://github.com/jr200-labs/charter/commit/888aa77bec6dff143249c6afc0c83f6d60867329))
+* verify repository ruleset bypasses with a scoped credential ([00c02e9](https://github.com/jr200-labs/charter/commit/00c02e9000ae5a59a71e979db37cc9a74a746225))
+* verify repository ruleset bypasses with a scoped credential ([798071e](https://github.com/jr200-labs/charter/commit/798071e214ab9e5e34d78e8654069a1e6444dcce))
+
 ## [0.5.6](https://github.com/jr200-labs/charter/compare/charter-v0.5.5...charter-v0.5.6) (2026-12-23)
 
 
