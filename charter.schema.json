@@ -67,6 +67,26 @@
                 "variable": {
                   "type": "string",
                   "minLength": 1
+                },
+                "promotion": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["ruleset", "refs"],
+                  "properties": {
+                    "ruleset": {
+                      "type": "string",
+                      "pattern": "-org-promotion$"
+                    },
+                    "refs": {
+                      "type": "array",
+                      "minItems": 1,
+                      "uniqueItems": true,
+                      "items": {
+                        "type": "string",
+                        "pattern": "^refs/heads/org-[a-z0-9-]+$"
+                      }
+                    }
+                  }
                 }
               },
               "required": [

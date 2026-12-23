@@ -160,6 +160,21 @@ impl Policy {
                         && v.tag.starts_with("refs/tags/"),
                     "invalid publisher"
                 );
+                if let Some(promotion) = &v.promotion {
+                    ensure!(
+                        valid(&promotion.ruleset)
+                            && promotion.ruleset.ends_with("-org-promotion")
+                            && !p.rulesets.values().any(|r| r["name"] == promotion.ruleset)
+                            && !promotion.refs.is_empty()
+                            && promotion.refs.iter().all(|r| r
+                                .strip_prefix("refs/heads/org-")
+                                .is_some_and(|name| !name.is_empty()
+                                    && name.bytes().all(|c| c.is_ascii_lowercase()
+                                        || c.is_ascii_digit()
+                                        || c == b'-'))),
+                        "invalid publisher promotion rule"
+                    );
+                }
             }
             ensure!(
                 valid(n) && n == &n.to_ascii_lowercase(),
@@ -314,4 +329,13 @@ pub struct Publisher {
     pub prefix: String,
     pub tag: String,
     pub variable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<Promotion>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Promotion {
+    pub ruleset: String,
+    pub refs: Set<String>,
 }

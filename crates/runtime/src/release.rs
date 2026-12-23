@@ -25,6 +25,23 @@ pub fn inspect(
         let target = json!({"name":format!("{}-{suffix}",p.prefix),"target":"tag","enforcement":"active","conditions":{"ref_name":{"include":[p.tag],"exclude":[]}},"rules":rules,"bypass_actors":actors});
         rule(api, &format!("{base}/rulesets"), &target, changes)?;
     }
+    if let Some(promotion) = &p.promotion {
+        let target = json!({
+            "name": promotion.ruleset,
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": promotion.refs, "exclude": []}},
+            "rules": [
+                {"type": "creation"},
+                {"type": "update", "parameters": {"update_allows_fetch_and_merge": false}},
+                {"type": "deletion"}
+            ],
+            "bypass_actors": [
+                {"actor_type": "Integration", "actor_id": p.app_id, "bypass_mode": "always"}
+            ]
+        });
+        rule(api, &format!("{base}/rulesets"), &target, changes)?;
+    }
     let immutable = format!("{base}/immutable-releases");
     let current = api.get(&immutable)?;
     if current.is_null() || current["enabled"] == false {
