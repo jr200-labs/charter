@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.8](https://github.com/jr200-labs/charter/compare/charter-v0.5.7...charter-v0.5.8) (2026-12-23)
+
+
+### Features
+
+* reconcile protected publisher promotion branches ([3db6e90](https://github.com/jr200-labs/charter/commit/3db6e905a36394152ed68c2c7409aa54caa0b509))
+* reconcile protected publisher promotion branches ([f18405b](https://github.com/jr200-labs/charter/commit/f18405bfc590a2e51fa2f820de42e880a2024e9d))
+
 ## [0.5.7](https://github.com/jr200-labs/charter/compare/charter-v0.5.6...charter-v0.5.7) (2026-12-23)
 
 
