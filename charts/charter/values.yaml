@@ -1,4 +1,4 @@
-image: ghcr.io/jr200-labs/charter:v0.5.4
+image: ghcr.io/jr200-labs/charter:v0.5.8
 policyConfigMap: charter-policy
 credentialsSecret: charter-credentials
 broker: ""
