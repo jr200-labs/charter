@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.6](https://github.com/jr200-labs/charter/compare/charter-v0.5.5...charter-v0.5.6) (2026-12-23)
+
+
+### Bug Fixes
+
+* report omitted repository settings as unverified ([858c3a6](https://github.com/jr200-labs/charter/commit/858c3a64780e41144ee76cd0251857dc58989f05))
+* report omitted repository settings as unverified ([054d041](https://github.com/jr200-labs/charter/commit/054d0411c473e137e38f67335cb53a856d081da5))
+
 ## [0.5.5](https://github.com/jr200-labs/charter/compare/charter-v0.5.4...charter-v0.5.5) (2026-12-22)
 
 
