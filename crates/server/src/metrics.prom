@@ -26,3 +26,7 @@
 # TYPE charter_audit_repositories gauge
 # HELP charter_audit_proposed_changes Changes proposed by the last successful scan.
 # TYPE charter_audit_proposed_changes gauge
+# HELP charter_pending_applies Authenticated apply requests waiting for the worker.
+# TYPE charter_pending_applies gauge
+# HELP charter_oldest_pending_apply_seconds Age of the oldest waiting apply request.
+# TYPE charter_oldest_pending_apply_seconds gauge

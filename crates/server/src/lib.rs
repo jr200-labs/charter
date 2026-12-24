@@ -7,7 +7,13 @@ use charter_runtime::{ApplyClients, apply, now, public, scan, store::Store};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
-use std::{env, fs, io::Read, sync::Arc, time::Duration};
+use std::{
+    collections::VecDeque,
+    env, fs,
+    io::Read,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
 use tiny_http::{Header, Request, Response, Server};
 mod trace_export;
 fn verify(secret: &[u8], body: &[u8], sig: &str) -> bool {
@@ -32,6 +38,10 @@ fn secret(k: &str) -> Result<String> {
 fn writes() -> bool {
     env::var("CHARTER_MODE").as_deref() == Ok("enforce")
 }
+fn approval_identity(token: &str, read: &str) -> bool {
+    secret("CHARTER_APPROVAL_FILE").is_ok_and(|v| v != read && token == format!("Bearer {v}"))
+}
+
 fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
     let method = r.method().to_string();
     let path = r.url().to_owned();
@@ -87,8 +97,7 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
     }
     let token = header(r, "Authorization");
     let read = secret("CHARTER_READ_FILE")?;
-    let admin =
-        secret("CHARTER_APPROVAL_FILE").is_ok_and(|v| v != read && token == format!("Bearer {v}"));
+    let admin = approval_identity(&token, &read);
     if method == "POST" && matches!(path.as_str(), "/v1/register" | "/v1/connect") {
         let reg = secret("CHARTER_REGISTRATION_FILE")?;
         ensure!(
@@ -273,12 +282,15 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
     let server = Server::http(addr).map_err(|e| anyhow::anyhow!("{e}"))?;
     let p = Arc::new(p);
     let policy = p.clone();
-    let lock = Arc::new(std::sync::Mutex::new(()));
-    let worker = lock.clone();
+    let pending = Arc::new(ApplyQueue::default());
+    let applies = pending.clone();
     let mut queue = Store::open(&db)?;
     let thread = std::thread::spawn(move || -> Result<()> {
         let mut next = 0;
         loop {
+            // Use the scan worker for both operations. Serve approvals ahead
+            // of the next scan, including follow-up scans triggered by applies.
+            applies.process(|r| handle(r, &policy, &mut queue));
             if now() >= next {
                 for org in policy.organisations.keys() {
                     queue.enqueue(org, None, 0)?
@@ -286,7 +298,6 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                 next = now() + 3600;
             }
             if let Some(job) = queue.take()? {
-                let _guard = worker.lock().unwrap();
                 let org = job.org;
                 let mut trace_id = None;
                 let mut scan_parent = None;
@@ -356,9 +367,6 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
             }
         }
     });
-    // An apply does GitHub I/O and verification. Keep the HTTP loop available
-    // while one apply runs under the same lock as background reconciliation.
-    let mut applying: Option<std::thread::JoinHandle<()>> = None;
     loop {
         ensure!(!thread.is_finished(), "worker stopped");
         if let Some(r) = server.recv_timeout(Duration::from_secs(2))? {
@@ -370,6 +378,7 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                     if writes() { "enforce" } else { "observe" }
                 );
                 text.push_str(&format!("charter_started_seconds {started}\n"));
+                text.push_str(&pending.metrics());
                 text.push_str(&diagnostics::metrics());
                 text.push_str(&s.queue_metrics()?);
                 text.push_str(&trace_export::metrics());
@@ -388,28 +397,119 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                 continue;
             }
             if r.method().as_str() == "POST" && r.url().ends_with("/apply") {
-                if applying.as_ref().is_some_and(|task| !task.is_finished()) {
-                    respond(r, |_| Err(apply_busy()));
-                    continue;
-                }
-                if let Some(task) = applying.take() {
-                    ensure!(task.join().is_ok(), "apply worker stopped");
-                }
-                let (policy, db, lock) = (p.clone(), db.clone(), lock.clone());
-                applying = Some(std::thread::spawn(move || {
-                    respond(r, |r| {
-                        let _guard = lock.try_lock().map_err(|_| apply_busy())?;
-                        handle(r, &policy, &mut Store::open(&db)?)
+                // Reject untrusted traffic before it can occupy a slot.
+                // handle checks credentials again and validates the ticket at execution.
+                if secret("CHARTER_READ_FILE")
+                    .is_ok_and(|read| approval_identity(&header(&r, "Authorization"), &read))
+                {
+                    pending.enqueue(r);
+                } else {
+                    respond(r, |_| {
+                        Err(diagnostics::Failure::new(
+                            "approval_identity_required",
+                            "This action requires the Charter approval identity",
+                        )
+                        .into())
                     });
-                }));
+                }
                 continue;
             }
             respond(r, |r| handle(r, &p, &mut s));
         }
     }
 }
-fn apply_busy() -> anyhow::Error {
-    diagnostics::Failure::new("busy", "another scan or apply is running").into()
+const MAX_PENDING: usize = 8;
+// Leave time for the response within the broker's two-minute request timeout.
+const MAX_WAIT: Duration = Duration::from_secs(90);
+
+#[derive(Default)]
+struct ApplyQueue(Mutex<VecDeque<(Instant, Request)>>);
+
+impl ApplyQueue {
+    fn enqueue(&self, r: Request) {
+        let mut requests = self.0.lock().unwrap();
+        if requests.len() >= MAX_PENDING {
+            drop(requests);
+            respond(r, |_| {
+                Err(diagnostics::Failure::new("apply_queue_full", "Apply queue is full").into())
+            });
+            return;
+        }
+        requests.push_back((Instant::now(), r));
+    }
+
+    fn process(&self, mut apply: impl FnMut(&mut Request) -> Result<Value>) {
+        // Bound each batch so a continuous stream cannot starve scans.
+        for _ in 0..MAX_PENDING {
+            let next = self.0.lock().unwrap().pop_front();
+            let Some((queued, r)) = next else { break };
+            respond(r, |r| {
+                ensure!(
+                    queued.elapsed() < MAX_WAIT,
+                    diagnostics::Failure::new(
+                        "apply_queue_timeout",
+                        "Approval waited too long to start"
+                    )
+                );
+                apply(r)
+            });
+        }
+    }
+
+    fn metrics(&self) -> String {
+        let requests = self.0.lock().unwrap();
+        let age = requests
+            .front()
+            .map_or(0., |(start, _)| start.elapsed().as_secs_f64());
+        format!(
+            "charter_pending_applies {}\ncharter_oldest_pending_apply_seconds {age}\n",
+            requests.len()
+        )
+    }
+}
+
+#[test]
+fn overlapping_applies_run_in_order_without_blocking_admission() {
+    let queue = ApplyQueue::default();
+    let request = |path| {
+        tiny_http::TestRequest::new()
+            .with_method(tiny_http::Method::Post)
+            .with_path(path)
+            .into()
+    };
+    queue.enqueue(request("/v1/one/apply"));
+    let mut seen = vec![];
+    queue.process(|r| {
+        seen.push(r.url().to_owned());
+        if seen.len() == 1 {
+            queue.enqueue(request("/v1/two/apply"));
+            assert!(queue.metrics().contains("charter_pending_applies 1\n"));
+        }
+        Ok(json!({}))
+    });
+    assert_eq!(seen, ["/v1/one/apply", "/v1/two/apply"]);
+}
+
+#[test]
+fn stale_request_does_not_consume_ticket_or_block_next_apply() {
+    let queue = ApplyQueue::default();
+    queue.0.lock().unwrap().push_back((
+        Instant::now() - MAX_WAIT,
+        tiny_http::TestRequest::new()
+            .with_path("/v1/stale/apply")
+            .into(),
+    ));
+    queue.enqueue(
+        tiny_http::TestRequest::new()
+            .with_path("/v1/fresh/apply")
+            .into(),
+    );
+    let mut seen = vec![];
+    queue.process(|r| {
+        seen.push(r.url().to_owned());
+        Ok(json!({}))
+    });
+    assert_eq!(seen, ["/v1/fresh/apply"]);
 }
 
 fn respond(mut r: Request, handle: impl FnOnce(&mut Request) -> Result<Value>) {
