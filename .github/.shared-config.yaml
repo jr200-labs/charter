@@ -9,3 +9,9 @@ workflows:
   - helm-oci
   - quarto-docs
 caller-ref: shared-v0.1.164
+storage:
+  max-total-mib: 256
+  docker-images:
+    enabled: true
+    max-size-mib: 64
+    retention-days: 1
