@@ -1,0 +1,28 @@
+# HELP charter_policy_info Loaded policy revision and operating mode.
+# TYPE charter_policy_info gauge
+# HELP charter_started_seconds Unix time when the service started.
+# TYPE charter_started_seconds gauge
+# HELP charter_operations_total Completed operations by name and outcome.
+# HELP charter_operation_duration_seconds_total Cumulative time spent in operations.
+# HELP charter_operation_duration_seconds Time per operation by name and outcome.
+# HELP charter_operation_failures_total Failed operations by name and failure kind.
+# HELP charter_trace_spans_dropped_total Spans lost before export.
+# HELP charter_trace_exported_spans_total Spans sent to the collector by delivery outcome.
+# HELP charter_scan_queue_jobs Scan jobs ready to run or deferred for later.
+# HELP charter_scan_queue_oldest_ready_seconds Time since the oldest ready scan became due.
+# HELP charter_last_attempt_seconds Unix time of the last completed scan attempt or zero if none.
+# TYPE charter_last_attempt_seconds gauge
+# HELP charter_scan_failed One if the latest scan failed or no scan has finished.
+# TYPE charter_scan_failed gauge
+# HELP charter_attention_repositories Repositories needing attention at the last successful scan.
+# TYPE charter_attention_repositories gauge
+# HELP charter_last_apply_seconds Unix time of the last completed apply attempt or zero if none.
+# TYPE charter_last_apply_seconds gauge
+# HELP charter_apply_failed One if the last manual or automatic apply failed.
+# TYPE charter_apply_failed gauge
+# HELP charter_audit_timestamp_seconds Unix time of the last successful scan or zero if none.
+# TYPE charter_audit_timestamp_seconds gauge
+# HELP charter_audit_repositories Repositories by state at the last successful scan.
+# TYPE charter_audit_repositories gauge
+# HELP charter_audit_proposed_changes Changes proposed by the last successful scan.
+# TYPE charter_audit_proposed_changes gauge
