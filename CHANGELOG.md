@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.12](https://github.com/jr200-labs/charter/compare/charter-v0.5.11...charter-v0.5.12) (2026-12-24)
+
+
+### Bug Fixes
+
+* **helm:** default to the chart release image ([#57](https://github.com/jr200-labs/charter/issues/57)) ([a42dedd](https://github.com/jr200-labs/charter/commit/a42deddab911839ab45416041f05791ecfdad646))
+
 ## [0.5.11](https://github.com/jr200-labs/charter/compare/charter-v0.5.10...charter-v0.5.11) (2026-12-24)
 
 
