@@ -196,3 +196,56 @@ fn publisher_promotion_targets_only_explicit_refs() {
         .replace("org-demo", "org-*");
     assert!(Policy::parse(wildcard.as_bytes()).is_err());
 }
+
+#[test]
+fn settings_missing_from_rest_must_be_verified_after_write() {
+    struct Restricted<'a>(&'a Fake, bool);
+    impl Api for Restricted<'_> {
+        fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+            let mut v = self.0.request(method, path, body)?;
+            if method == "GET" && path == "/repos/demo/test" {
+                v.as_object_mut().unwrap().remove("delete_branch_on_merge");
+            }
+            Ok(v)
+        }
+        fn merge_settings(&self, node: &str, repo: &str) -> Result<Value> {
+            assert_eq!((node, repo), ("repo-node", "demo/test"));
+            if self.1 && self.0.writes.get() > 0 {
+                anyhow::bail!("read unavailable")
+            }
+            Ok(json!({"delete_branch_on_merge":self.0.repo.borrow()["delete_branch_on_merge"]}))
+        }
+    }
+    let p=Policy::parse(br#"{"apiVersion":"charter/v1","defaults":{"repositories":{"delete_branch_on_merge":true}},"organisations":{"demo":{"scope":"repository","automate":true}}}"#).unwrap();
+    for lose_access in [true, false] {
+        let fake = Fake {
+            repo: RefCell::new(
+                json!({"id":1,"node_id":"repo-node","name":"test","owner":{"login":"demo"},"archived":false,"delete_branch_on_merge":false}),
+            ),
+            writes: Cell::new(0),
+        };
+        let api = Restricted(&fake, lose_access);
+        let plan = scan(&api, &p, "demo", None).unwrap();
+        assert_eq!(plan["changes"][0]["automatic"], true);
+        let result = apply(
+            ApplyClients {
+                audit: &api,
+                writer: &api,
+            },
+            &p,
+            "demo",
+            None,
+            plan["id"].as_str().unwrap(),
+            true,
+        );
+        assert_eq!(fake.writes.get(), 1);
+        if lose_access {
+            assert_eq!(
+                diagnostics::failure(&result.unwrap_err())["kind"],
+                "settings_verification_failed"
+            );
+        } else {
+            assert_eq!(result.unwrap()["inventory"][0]["state"], "compliant");
+        }
+    }
+}

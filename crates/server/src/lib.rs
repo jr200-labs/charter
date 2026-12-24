@@ -229,16 +229,7 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
                     until,
                 )
             })();
-            s.record(
-                org,
-                if res.is_ok() {
-                    "applied"
-                } else {
-                    "apply_failed"
-                },
-                &json!({"id":id, "trace_id":diagnostics::trace_id(),
-                        "failure":res.as_ref().err().map(diagnostics::failure)}),
-            )?;
+            s.record_apply(org, id, false, &res)?;
             Ok(public(&res?))
         }
         ("POST", "apply" | "cancel") => Err(diagnostics::Failure::new(
@@ -318,17 +309,23 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                                 .any(|c| c["automatic"] == true)
                         {
                             queue.record(&org, "automatic", &plan)?;
-                            return apply(
-                                ApplyClients {
-                                    audit: &api,
-                                    writer: &Github::connect(&org, &policy, true)?,
-                                },
-                                &policy,
-                                &org,
-                                None,
-                                plan["id"].as_str().unwrap(),
-                                true,
-                            );
+                            let id = plan["id"].as_str().context("missing plan ID")?;
+                            let result =
+                                diagnostics::observe("automatic_apply", Some(&org), || {
+                                    apply(
+                                        ApplyClients {
+                                            audit: &api,
+                                            writer: &Github::connect(&org, &policy, true)?,
+                                        },
+                                        &policy,
+                                        &org,
+                                        None,
+                                        id,
+                                        true,
+                                    )
+                                });
+                            queue.record_apply(&org, id, true, &result)?;
+                            return result;
                         }
                         Ok(plan)
                     })
