@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.13](https://github.com/jr200-labs/charter/compare/charter-v0.5.12...charter-v0.5.13) (2026-12-24)
+
+
+### Bug Fixes
+
+* **audit:** verify merge settings and expose rule changes ([#59](https://github.com/jr200-labs/charter/issues/59)) ([0eac971](https://github.com/jr200-labs/charter/commit/0eac971c83f19a61041f9d42967ba59c184eb62e))
+* **runtime:** finish long scans and record automatic apply outcomes ([#61](https://github.com/jr200-labs/charter/issues/61)) ([9d18a19](https://github.com/jr200-labs/charter/commit/9d18a19c0f3ba08641950b9b3136296073d5ce19))
+
 ## [0.5.12](https://github.com/jr200-labs/charter/compare/charter-v0.5.11...charter-v0.5.12) (2026-12-24)
 
 
