@@ -55,6 +55,67 @@ fn canonical_ruleset(v: &mut Value) {
     }
     canonical(v);
 }
+
+// Return field names for review. Ruleset bodies can contain private identities
+// and policy patterns, so keep the values out of history and diagnostics.
+fn changed_fields(before: &Value, after: &Value) -> Vec<String> {
+    fn compare(before: &Value, after: &Value, prefix: &str, fields: &mut Vec<String>) {
+        let (Some(left), Some(right)) = (before.as_object(), after.as_object()) else {
+            if before != after {
+                fields.push(prefix.trim_end_matches('.').into());
+            }
+            return;
+        };
+        for key in left.keys().chain(right.keys()).collect::<BTreeSet<_>>() {
+            if key == "rules" && prefix.is_empty() {
+                let start = fields.len();
+                let types: BTreeSet<_> = [&before[key], &after[key]]
+                    .into_iter()
+                    .flat_map(|rules| rules.as_array().into_iter().flatten())
+                    .filter_map(|rule| rule["type"].as_str())
+                    .collect();
+                for kind in types {
+                    let matching = |rules: &Value| {
+                        rules
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter(|rule| rule["type"] == kind)
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    };
+                    let left = matching(&before[key]);
+                    let right = matching(&after[key]);
+                    if let ([old], [new]) = (left.as_slice(), right.as_slice()) {
+                        compare(old, new, &format!("rules.{kind}."), fields);
+                    } else if left != right {
+                        fields.push(format!("rules.{kind}"));
+                    }
+                }
+                if fields.len() == start && before[key] != after[key] {
+                    fields.push("rules".into());
+                }
+            } else {
+                compare(
+                    &before[key],
+                    &after[key],
+                    &format!("{prefix}{key}."),
+                    fields,
+                );
+            }
+        }
+    }
+    let mut fields = Vec::new();
+    let empty = Value::Object(Default::default());
+    compare(
+        if before.is_null() { &empty } else { before },
+        after,
+        "",
+        &mut fields,
+    );
+    fields
+}
+
 fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) -> Result<()> {
     let list = api.list(&format!("{base}?includes_parents=false"))?;
     let mut items = list.iter().filter(|x| x["name"] == desired["name"]);
@@ -95,8 +156,43 @@ fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) ->
         }
         before = live;
     }
-    changes.push(json!({"path":path,"method":if first.is_some(){"PUT"}else{"POST"},"before":hash(&before),"after":hash(&target),"rule":desired["name"],"automatic":false,"payload":desired}));
+    changes.push(json!({"path":path,"method":if first.is_some(){"PUT"}else{"POST"},"before":hash(&before),"after":hash(&target),"rule":desired["name"],"automatic":false,"payload":desired,"changed_fields":changed_fields(&before,&target)}));
     Ok(())
+}
+
+fn fill_merge_settings<'a>(
+    api: &dyn Api,
+    path: &str,
+    live: &mut Value,
+    keys: impl Iterator<Item = &'a str>,
+) -> Result<()> {
+    let missing: Vec<_> = keys.filter(|key| !live[*key].is_boolean()).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    diagnostics::observe("repository_merge_settings", Some(path), || {
+        let node_id = live["node_id"].as_str().ok_or_else(|| {
+            Failure::new("settings_read_unavailable", "Repository node ID is missing")
+        })?;
+        let settings = api.merge_settings(node_id, path.trim_start_matches("/repos/"))?;
+        for key in &missing {
+            if let Some(value) = settings[*key].as_bool() {
+                live[*key] = json!(value);
+            }
+        }
+        let unread: Vec<_> = missing
+            .into_iter()
+            .filter(|key| !live[*key].is_boolean())
+            .collect();
+        ensure!(
+            unread.is_empty(),
+            Failure::new(
+                "settings_unverified",
+                format!("Missing merge settings: {}", unread.join(", "))
+            )
+        );
+        Ok(())
+    })
 }
 pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Result<Value> {
     diagnostics::observe(
@@ -201,7 +297,7 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
             continue;
         }
         let base = format!("/repos/{org}/{name}");
-        let live = api.get(&base)?;
+        let mut live = api.get(&base)?;
         ensure!(
             live["id"] == id && live["archived"] == false,
             Failure::new(
@@ -214,11 +310,21 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
             && live["private"] == true
             && live.get("allow_auto_merge").is_none()
             && effective.settings.contains_key("allow_auto_merge");
+        let settings_read = fill_merge_settings(
+            api,
+            &base,
+            &mut live,
+            effective
+                .settings
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !(unavailable_auto_merge && *key == "allow_auto_merge")),
+        );
         let unverified_settings: Vec<_> = effective
             .settings
             .keys()
             .filter(|key| {
-                live.get(*key).is_none()
+                !live[*key].is_boolean()
                     && !(unavailable_auto_merge && key.as_str() == "allow_auto_merge")
             })
             .collect();
@@ -228,7 +334,7 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
             settings: effective
                 .settings
                 .iter()
-                .filter(|(key, _)| live.get(*key).is_some())
+                .filter(|(key, _)| live[*key].is_boolean())
                 .map(|(key, value)| (key.clone(), *value))
                 .collect(),
             ..Default::default()
@@ -339,6 +445,8 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                             }
                             change["payload"] = baseline;
                             change["after"] = json!(hash(&change["payload"]));
+                            change["changed_fields"] =
+                                json!(changed_fields(&Value::Null, &change["payload"]));
                         }
                     }
                     change["automatic"] = json!(o.automate && !protected);
@@ -361,6 +469,9 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
         let mut item = json!({"id":id,"name":name,"current":current,"effective":effective,"state":state,"pending":pending,"unsupported_settings":if unavailable_auto_merge {vec!["allow_auto_merge"]} else {vec![]}});
         if !unverified_settings.is_empty() {
             item["unverified_settings"] = json!(unverified_settings);
+            if let Err(error) = settings_read {
+                item["settings_read_failure"] = diagnostics::failure(&error);
+            }
         }
         inventory.push(item);
     }
@@ -468,6 +579,33 @@ pub fn apply_until(
     }
     diagnostics::observe("apply_verify", Some(org), || {
         let after = scan(clients.audit, p, org, filter)?;
+        for change in plan["changes"].as_array().unwrap().iter().filter(|c| {
+            c["method"] == "PATCH" && c["special"] != true && (!automatic || c["automatic"] == true)
+        }) {
+            let current = after["inventory"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == change["id"])
+                .map(|item| &item["current"]);
+            ensure!(
+                change["payload"]
+                    .as_object()
+                    .unwrap()
+                    .iter()
+                    .all(
+                        |(key, value)| current.and_then(|settings| settings.get(key))
+                            == Some(value)
+                    ),
+                Failure::new(
+                    "settings_verification_failed",
+                    format!(
+                        "Could not verify reviewed settings for {}",
+                        change["path"].as_str().unwrap_or_default()
+                    )
+                )
+            );
+        }
         ensure!(
             !after["changes"]
                 .as_array()
@@ -493,7 +631,7 @@ fn apply_change(api: &dyn Api, c: &Value, path: &str, until: u64) -> Result<()> 
     };
     check_expiry()?;
     if let Some(repo_id) = c["id"].as_u64() {
-        let live = api.get(
+        let mut live = api.get(
             c["repo"]
                 .as_str()
                 .unwrap_or_else(|| path.split("/rulesets").next().unwrap()),
@@ -522,7 +660,9 @@ fn apply_change(api: &dyn Api, c: &Value, path: &str, until: u64) -> Result<()> 
             return Ok(());
         }
         if c["method"] == "PATCH" {
-            for (k, v) in c["before"].as_object().unwrap() {
+            let before = c["before"].as_object().unwrap();
+            fill_merge_settings(api, path, &mut live, before.keys().map(String::as_str))?;
+            for (k, v) in before {
                 ensure!(
                     live[k] == *v,
                     Failure::new(
@@ -642,6 +782,41 @@ fn scans_distinguish_unsupported_and_unverified_settings() {
 }
 
 #[test]
+fn missing_rest_merge_settings_are_read_without_overwriting_observed_values() {
+    struct Fixture;
+    impl Api for Fixture {
+        fn request(&self, _: &str, _: &str, _: Option<&Value>) -> Result<Value> {
+            anyhow::bail!("unexpected REST request")
+        }
+        fn merge_settings(&self, node_id: &str, repository: &str) -> Result<Value> {
+            assert_eq!(node_id, "repo-node");
+            assert_eq!(repository, "example/sample");
+            Ok(json!({"allow_merge_commit":true,"allow_squash_merge":true}))
+        }
+    }
+    let mut repo =
+        json!({"node_id":"repo-node","allow_merge_commit":false,"allow_squash_merge":null});
+    fill_merge_settings(
+        &Fixture,
+        "/repos/example/sample",
+        &mut repo,
+        ["allow_merge_commit", "allow_squash_merge"].into_iter(),
+    )
+    .unwrap();
+    assert_eq!(repo["allow_merge_commit"], false);
+    assert_eq!(repo["allow_squash_merge"], true);
+    let error = fill_merge_settings(
+        &Fixture,
+        "/repos/example/sample",
+        &mut repo,
+        ["allow_auto_merge"].into_iter(),
+    )
+    .unwrap_err();
+    assert!(repo.get("allow_auto_merge").is_none());
+    assert_eq!(diagnostics::failure(&error)["kind"], "settings_unverified");
+}
+
+#[test]
 fn github_ruleset_defaults_do_not_reappear_in_the_plan() {
     struct Fixture(Value);
     impl Api for Fixture {
@@ -687,6 +862,12 @@ fn github_ruleset_defaults_do_not_reappear_in_the_plan() {
             changes.len(),
             1,
             "a real change in bypass permissions must remain visible"
+        );
+        assert_eq!(changes[0]["changed_fields"], json!(["bypass_actors"]));
+        assert!(
+            public(&json!({"changes": changes}))["changes"][0]
+                .get("payload")
+                .is_none()
         );
     }
 }

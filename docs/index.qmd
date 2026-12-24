@@ -9,7 +9,7 @@ Choose `organisation` for rules shared across the organisation or `repository` f
 
 Set `GH_TOKEN` through your secret manager. Run `charter audit example` to see the current and expected settings. Use `charter explain example api` to see where one repository's settings came from. A single repository check omits shared rule changes. Pending checks need a matching build on the default branch. Unsupported and failed checks need attention.
 
-Run `charter plan example` to save a request on this computer. Check every change and the policy file, including any rule marked by a changed hash. A hash tells you the rule changed without displaying private addresses. To apply the reviewed request within 15 minutes, run `CHARTER_MODE=enforce charter apply example ID TICKET` with the returned values in the same directory. If the settings have changed, make a fresh plan. Run another audit afterwards.
+Run `charter plan example` to save a request on this computer. Check each change and its policy source. Ruleset changes list the changed fields and rule parameters alongside before and after hashes. Private addresses and bypass identities stay out of the plan output. To apply the reviewed request within 15 minutes, run `CHARTER_MODE=enforce charter apply example ID TICKET` with the returned values in the same directory. If the settings have changed, make a fresh plan. Run another audit afterwards.
 
 ## Run regular checks
 
@@ -24,6 +24,8 @@ Writes are off by default. Turn on writes only after checking the complete inven
 ## Connect a dashboard
 
 The [API description](https://github.com/jr200-labs/charter/blob/master/openapi.json) lists the operations. Use a read credential on the dashboard server. Send an approved plan ID and ticket through a separate trusted service. Keep the approval credential out of browsers. If a request times out, check the latest run before trying again.
+
+Charter queries GitHub GraphQL using the scan credential when the REST repository response omits a merge setting. Settings still missing are marked unverified in the run, with the read failure and trace ID. Follow that trace through GitHub reads, apply preflight, writes and verification. Monitor `charter_audit_repositories` by state, `charter_audit_proposed_changes` and `charter_audit_timestamp_seconds` for the latest successful scan. Check `charter_scan_failed` and `charter_apply_failed` for failed attempts.
 
 The [policy schema](https://github.com/jr200-labs/charter/blob/master/charter.schema.json) describes the settings. A repository inherits defaults, organisation settings, its named profile and finally an unexpired exception. Times are seconds since 1 January 1970 UTC. Exceptions follow the numeric repository ID through renames. Define author email lists separately per organisation. These check commit details and cannot prove who signed in.
 

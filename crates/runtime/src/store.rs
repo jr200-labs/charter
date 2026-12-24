@@ -3,7 +3,30 @@ use anyhow::{Result, ensure};
 use charter_core::diagnostics::{self, Failure};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::{collections::BTreeMap, fmt::Write as _};
 pub struct Store(Connection);
+
+fn audit_counts(data: &Value) -> BTreeMap<&'static str, usize> {
+    let states = [
+        "compliant",
+        "drift",
+        "excluded",
+        "expired",
+        "pending",
+        "unsupported",
+        "unverified",
+    ];
+    let mut counts: BTreeMap<_, _> = states.into_iter().map(|state| (state, 0)).collect();
+    for repo in data["inventory"].as_array().into_iter().flatten() {
+        if let Some(count) = repo["state"]
+            .as_str()
+            .and_then(|state| counts.get_mut(state))
+        {
+            *count += 1;
+        }
+    }
+    counts
+}
 
 pub struct ScanJob {
     pub org: String,
@@ -89,10 +112,20 @@ impl Store {
         Ok(())
     }
     pub fn record(&self, org: &str, status: &str, data: &Value) -> Result<()> {
+        let timestamp = now();
         self.0.execute(
             "INSERT INTO runs(org,ts,status,data) VALUES(?,?,?,?)",
-            params![org, now(), status, public(data).to_string()],
+            params![org, timestamp, status, public(data).to_string()],
         )?;
+        let mut event = json!({
+            "operation":"record_run","target":org,"state":status,"timestamp":timestamp,
+            "trace_id":data["trace_id"].as_str().map(str::to_owned).or_else(diagnostics::trace_id),
+        });
+        if data["inventory"].is_array() {
+            event["repositories"] = json!(audit_counts(data));
+            event["proposed_changes"] = json!(data["changes"].as_array().map_or(0, Vec::len));
+        }
+        eprintln!("{event}");
         Ok(())
     }
     pub fn metrics(&self, org: &str) -> Result<String> {
@@ -104,18 +137,42 @@ impl Store {
             |r| Ok((r.get(0)?, r.get(1)?)),
         ).optional()?;
         let (apply_at, apply_status) = apply.unwrap_or_default();
-        let v: Value = serde_json::from_str(&data)?;
-        let count = v["inventory"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|r| r["state"] != "compliant" && r["state"] != "excluded")
-            .count();
-        Ok(format!(
+        let (success_at, data) = if status == "scanned" {
+            (ts, data)
+        } else {
+            self.0.query_row(
+                "SELECT ts,data FROM runs WHERE org=? AND status='scanned' ORDER BY seq DESC LIMIT 1",
+                [org], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).optional()?.unwrap_or((0, "null".into()))
+        };
+        let data: Value = serde_json::from_str(&data)?;
+        let counts = audit_counts(&data);
+        let count: usize = counts
+            .iter()
+            .filter(|(state, _)| !matches!(**state, "compliant" | "excluded"))
+            .map(|(_, count)| count)
+            .sum();
+        let proposed = data["changes"].as_array().map_or(0, Vec::len);
+        let mut metrics = format!(
             "charter_last_attempt_seconds{{org={org:?}}} {ts}\ncharter_scan_failed{{org={org:?}}} {}\ncharter_attention_repositories{{org={org:?}}} {count}\ncharter_last_apply_seconds{{org={org:?}}} {apply_at}\ncharter_apply_failed{{org={org:?}}} {}\n",
             u8::from(status != "scanned"),
             u8::from(apply_status == "apply_failed")
-        ))
+        );
+        writeln!(
+            metrics,
+            "charter_audit_timestamp_seconds{{org={org:?}}} {success_at}"
+        )?;
+        writeln!(
+            metrics,
+            "charter_audit_proposed_changes{{org={org:?}}} {proposed}"
+        )?;
+        for (state, count) in counts {
+            writeln!(
+                metrics,
+                "charter_audit_repositories{{org={org:?},state={state:?}}} {count}"
+            )?;
+        }
+        Ok(metrics)
     }
     pub fn history(&self, org: &str) -> Result<Value> {
         let mut q = self.0.prepare(
@@ -140,6 +197,25 @@ impl Store {
             .query_row("SELECT until FROM tickets WHERE key=?", [key], |r| r.get(0))?)
     }
 }
+#[test]
+fn audit_metrics_keep_last_successful_coverage_after_failure() {
+    let store = Store::open(":memory:").unwrap();
+    store
+        .record(
+            "example",
+            "scanned",
+            &json!({
+                "inventory":[{"state":"unverified"},{"state":"compliant"}],"changes":[{}]
+            }),
+        )
+        .unwrap();
+    store.record("example", "failed", &json!({})).unwrap();
+    let metrics = store.metrics("example").unwrap();
+    assert!(metrics.contains("charter_scan_failed{org=\"example\"} 1"));
+    assert!(metrics.contains("charter_audit_repositories{org=\"example\",state=\"unverified\"} 1"));
+    assert!(metrics.contains("charter_audit_proposed_changes{org=\"example\"} 1"));
+}
+
 #[test]
 fn durable() {
     let mut s = Store::open(":memory:").unwrap();

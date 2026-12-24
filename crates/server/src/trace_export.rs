@@ -51,15 +51,23 @@ fn start_at(endpoint: String) {
                 "scopeSpans":[{"scope":{"name":"charter"},"spans":spans}]
             }]});
             let result = client.post(&endpoint).json(&body).send();
-            if result.is_ok_and(|response| response.status().is_success()) {
-                SENT.fetch_add(count, Ordering::Relaxed);
-            } else {
-                let previous = FAILED.fetch_add(count, Ordering::Relaxed);
-                if previous == 0 {
-                    eprintln!(
-                        r#"{{"operation":"trace_export","outcome":"error","failure":{{"kind":"collector_unavailable"}}}}"#
-                    );
+            let failure = match result {
+                Ok(response) if response.status().is_success() => None,
+                Ok(response) => {
+                    Some(json!({"kind":"http_status","status":response.status().as_u16()}))
                 }
+                Err(error) => Some(diagnostics::failure(
+                    &charter_github::transport(error).into(),
+                )),
+            };
+            if let Some(failure) = failure {
+                FAILED.fetch_add(count, Ordering::Relaxed);
+                eprintln!(
+                    "{}",
+                    json!({"operation":"trace_export","outcome":"error","spans":count,"failure":failure})
+                );
+            } else {
+                SENT.fetch_add(count, Ordering::Relaxed);
             }
         }
     });

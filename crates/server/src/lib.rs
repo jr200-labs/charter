@@ -375,6 +375,7 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                 text.push_str(&diagnostics::metrics());
                 text.push_str(&s.queue_metrics()?);
                 text.push_str(&trace_export::metrics());
+                text.push_str("# TYPE charter_audit_repositories gauge\n# TYPE charter_audit_proposed_changes gauge\n# TYPE charter_audit_timestamp_seconds gauge\n");
                 for org in p.organisations.keys() {
                     text.push_str(&s.metrics(org)?);
                 }
