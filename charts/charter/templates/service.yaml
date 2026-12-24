@@ -53,7 +53,7 @@ spec:
       securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
       containers:
         - name: charter
-          image: {{ .Values.image | quote }}
+          image: {{ .Values.image | default (printf "ghcr.io/jr200-labs/charter:v%s" .Chart.Version) | quote }}
           args: ["--policy", "/policy/charter.yaml", "--db", "/data/charter.db", "serve", "--listen", "0.0.0.0:8080"]
           securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
           ports: [{containerPort: 8080}]

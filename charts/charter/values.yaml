@@ -1,4 +1,5 @@
-image: ghcr.io/jr200-labs/charter:v0.5.4
+# Empty uses the Charter image tagged for this chart version.
+image: ""
 policyConfigMap: charter-policy
 credentialsSecret: charter-credentials
 broker: ""
