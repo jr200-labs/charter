@@ -9,6 +9,13 @@ use serde_json::{Value, json};
 use std::{cell::OnceCell, env, fs, time::Duration};
 pub trait Api {
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value>;
+    fn merge_settings(&self, _node_id: &str, _repository: &str) -> Result<Value> {
+        Err(Failure::new(
+            "settings_read_unavailable",
+            "Merge settings query unavailable",
+        )
+        .into())
+    }
     fn get(&self, path: &str) -> Result<Value> {
         self.request("GET", path, None)
     }
@@ -63,12 +70,11 @@ pub fn transport(error: reqwest::Error) -> Failure {
 fn broker_token(client: &Client, url: &str, scope: &Value) -> Result<String> {
     diagnostics::observe("keymint_token", None, || {
         let sa = fs::read_to_string(env::var("CHARTER_IDENTITY_FILE")?)?;
-        let response = client
-            .post(url)
-            .bearer_auth(sa.trim())
-            .json(scope)
-            .send()
-            .map_err(transport)?;
+        let mut request = client.post(url).bearer_auth(sa.trim()).json(scope);
+        if let Some(trace) = diagnostics::traceparent() {
+            request = request.header("traceparent", trace);
+        }
+        let response = request.send().map_err(transport)?;
         if response.status().as_u16() == 422 {
             // Only the fixed protocol code is diagnostic. The body is never recorded.
             let body =
@@ -217,13 +223,17 @@ impl Github {
 }
 impl Api for Github {
     fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+        ensure!(
+            self.write || matches!(method, "GET" | "HEAD"),
+            "scan client only permits read requests"
+        );
         diagnostics::observe(
             if method == "GET" {
                 "github_read"
             } else {
                 "github_write"
             },
-            None,
+            Some(path.split('?').next().unwrap_or(path)),
             || {
                 let live = self.exchange(method, path, body, None)?;
                 if live.get("bypass_actors").is_none()
@@ -246,6 +256,49 @@ impl Api for Github {
             },
         )
     }
+
+    fn merge_settings(&self, node_id: &str, repository: &str) -> Result<Value> {
+        diagnostics::observe("github_merge_settings_query", Some(repository), || {
+            // This fixed query uses the scan token and has no mutation path.
+            let query = json!({
+                "query": "query($id: ID!) { node(id: $id) { ... on Repository { nameWithOwner autoMergeAllowed mergeCommitAllowed rebaseMergeAllowed squashMergeAllowed allowUpdateBranch deleteBranchOnMerge } } }",
+                "variables": {"id": node_id},
+            });
+            let reply = self.exchange("POST", "/graphql", Some(&query), None)?;
+            github_merge_settings(&reply, repository)
+        })
+    }
+}
+
+fn github_merge_settings(reply: &Value, repository: &str) -> Result<Value> {
+    ensure!(
+        reply["errors"].is_null(),
+        Failure::new(
+            "github_graphql_error",
+            "GitHub reported errors reading merge settings"
+        )
+    );
+    let node = &reply["data"]["node"];
+    ensure!(
+        node["nameWithOwner"]
+            .as_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case(repository)),
+        Failure::new(
+            "repository_changed",
+            "Merge settings response did not match the repository"
+        )
+    );
+    Ok([
+        ("allow_auto_merge", "autoMergeAllowed"),
+        ("allow_merge_commit", "mergeCommitAllowed"),
+        ("allow_rebase_merge", "rebaseMergeAllowed"),
+        ("allow_squash_merge", "squashMergeAllowed"),
+        ("allow_update_branch", "allowUpdateBranch"),
+        ("delete_branch_on_merge", "deleteBranchOnMerge"),
+    ]
+    .into_iter()
+    .filter_map(|(setting, field)| node[field].as_bool().map(|value| (setting, json!(value))))
+    .collect())
 }
 
 impl Github {
@@ -259,10 +312,6 @@ impl Github {
         ensure!(
             path.starts_with('/') && !path.contains(".."),
             "invalid path"
-        );
-        ensure!(
-            self.write || matches!(method, "GET" | "HEAD"),
-            "scan client only permits read requests"
         );
         let mut token = credential.unwrap_or(&self.token);
         // GitHub accepts Organization Administration write for these reads.
@@ -339,6 +388,28 @@ impl Github {
         }
         bail!("retry exhausted")
     }
+}
+
+#[test]
+fn merge_settings_query_validates_identity_and_preserves_unknown_values() {
+    let reply = json!({"data":{"node":{
+        "nameWithOwner":"Example/demo","autoMergeAllowed":false,"mergeCommitAllowed":false,
+        "rebaseMergeAllowed":true,"squashMergeAllowed":true,"allowUpdateBranch":true,
+        "deleteBranchOnMerge":null
+    }}});
+    let settings = github_merge_settings(&reply, "example/demo").unwrap();
+    assert_eq!(
+        settings,
+        json!({
+            "allow_auto_merge":false,"allow_merge_commit":false,"allow_rebase_merge":true,
+            "allow_squash_merge":true,"allow_update_branch":true
+        })
+    );
+    assert!(github_merge_settings(&reply, "example/other").is_err());
+    let mut partial = reply;
+    partial["errors"] = json!([{"message":"private response detail"}]);
+    let error = github_merge_settings(&partial, "example/demo").unwrap_err();
+    assert!(!error.to_string().contains("private response detail"));
 }
 
 #[test]
