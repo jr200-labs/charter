@@ -1,7 +1,7 @@
 use anyhow::Result;
 use charter_core::{Policy, diagnostics};
 use charter_github::Api;
-use charter_runtime::{apply, apply_until, scan};
+use charter_runtime::{ApplyClients, apply, apply_until, scan};
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 struct Fake {
@@ -35,21 +35,71 @@ fn stale_then_converge() {
         ),
         writes: Cell::new(0),
     };
+    let clients = ApplyClients {
+        audit: &api,
+        writer: &api,
+    };
     let plan = scan(&api, &p, "demo", None).unwrap();
     let id = plan["id"].as_str().unwrap();
     api.repo.borrow_mut()["id"] = json!(2);
-    let stale = apply(&api, &p, "demo", None, id, false).unwrap_err();
+    let stale = apply(clients, &p, "demo", None, id, false).unwrap_err();
     assert_eq!(diagnostics::failure(&stale)["kind"], "stale_plan");
     assert_eq!(api.writes.get(), 0);
     api.repo.borrow_mut()["id"] = json!(1);
-    let expired = apply_until(&api, &p, "demo", None, id, false, 0).unwrap_err();
+    let expired = apply_until(clients, &p, "demo", None, id, false, 0).unwrap_err();
     assert_eq!(diagnostics::failure(&expired)["kind"], "approval_expired");
     assert_eq!(api.writes.get(), 0);
-    let after = apply(&api, &p, "demo", None, id, true).unwrap();
+    let after = apply(clients, &p, "demo", None, id, true).unwrap();
     assert_eq!(after["changes"], json!([]));
     assert_eq!(api.writes.get(), 1);
-    assert!(apply(&api, &p, "demo", None, id, false).is_err());
+    assert!(apply(clients, &p, "demo", None, id, false).is_err());
     assert_eq!(api.writes.get(), 1);
+}
+
+#[test]
+fn apply_uses_the_reviewed_audit_view_when_the_writer_sees_more_settings() {
+    struct Audit<'a>(&'a Fake);
+    impl Api for Audit<'_> {
+        fn request(&self, method: &str, path: &str, body: Option<&Value>) -> Result<Value> {
+            assert_eq!(method, "GET", "the audit client must never write");
+            let mut result = self.0.request(method, path, body)?;
+            if path == "/repos/demo/test" {
+                result.as_object_mut().unwrap().remove("allow_auto_merge");
+            }
+            Ok(result)
+        }
+    }
+    let p=Policy::parse(br#"{"apiVersion":"charter/v1","defaults":{"repositories":{"delete_branch_on_merge":true,"allow_auto_merge":false}},"organisations":{"demo":{"scope":"repository"}}}"#).unwrap();
+    let writer = Fake {
+        repo: RefCell::new(json!({
+            "id":1,"owner":{"login":"demo"},"name":"test","archived":false,
+            "delete_branch_on_merge":false,"allow_auto_merge":true
+        })),
+        writes: Cell::new(0),
+    };
+    let audit = Audit(&writer);
+    let plan = scan(&audit, &p, "demo", None).unwrap();
+    let id = plan["id"].as_str().unwrap();
+    assert_ne!(scan(&writer, &p, "demo", None).unwrap()["id"], id);
+    assert_eq!(
+        plan["changes"][0]["payload"],
+        json!({"delete_branch_on_merge":true})
+    );
+    let after = apply(
+        ApplyClients {
+            audit: &audit,
+            writer: &writer,
+        },
+        &p,
+        "demo",
+        None,
+        id,
+        false,
+    )
+    .unwrap();
+    assert_eq!(after["changes"], json!([]));
+    assert_eq!(writer.writes.get(), 1);
+    assert_eq!(writer.repo.borrow()["allow_auto_merge"], true);
 }
 
 #[test]

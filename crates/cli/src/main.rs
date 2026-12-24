@@ -99,7 +99,10 @@ fn main() -> Result<()> {
             );
             let until = Store::open(&args.db)?.consume(org, id, ticket, false)?;
             public(&charter_runtime::apply_until(
-                &Github::connect(org, &p, true)?,
+                charter_runtime::ApplyClients {
+                    audit: &Github::connect(org, &p, false)?,
+                    writer: &Github::connect(org, &p, true)?,
+                },
                 &p,
                 org,
                 None,

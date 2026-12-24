@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use charter_core::{Policy, diagnostics};
 use charter_github::Github;
 use charter_runtime::apps;
-use charter_runtime::{apply, now, public, scan, store::Store};
+use charter_runtime::{ApplyClients, apply, now, public, scan, store::Store};
 use hmac::{Hmac, Mac};
 use serde_json::{Value, json};
 use sha2::Sha256;
@@ -213,8 +213,22 @@ fn handle(r: &mut Request, p: &Policy, s: &mut Store) -> Result<Value> {
                 return Ok(json!({"cancelled":true}));
             }
             s.enqueue(org, None, 0)?;
-            let res = Github::connect(org, p, true)
-                .and_then(|api| charter_runtime::apply_until(&api, p, org, None, id, false, until));
+            let res = (|| {
+                let audit = Github::connect(org, p, false)?;
+                let writer = Github::connect(org, p, true)?;
+                charter_runtime::apply_until(
+                    ApplyClients {
+                        audit: &audit,
+                        writer: &writer,
+                    },
+                    p,
+                    org,
+                    None,
+                    id,
+                    false,
+                    until,
+                )
+            })();
             s.record(
                 org,
                 if res.is_ok() {
@@ -305,7 +319,10 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                         {
                             queue.record(&org, "automatic", &plan)?;
                             return apply(
-                                &Github::connect(&org, &policy, true)?,
+                                ApplyClients {
+                                    audit: &api,
+                                    writer: &Github::connect(&org, &policy, true)?,
+                                },
                                 &policy,
                                 &org,
                                 None,
