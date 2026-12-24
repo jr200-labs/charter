@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.15](https://github.com/jr200-labs/charter/compare/charter-v0.5.14...charter-v0.5.15) (2026-12-24)
+
+
+### Bug Fixes
+
+* **audit:** scope shared rule drift and show observed app permissions ([#68](https://github.com/jr200-labs/charter/issues/68)) ([0bfc606](https://github.com/jr200-labs/charter/commit/0bfc60634f782e3688f8e2daf563e3ee6896efb6))
+* **server:** queue approved applies during scans and other applies ([#70](https://github.com/jr200-labs/charter/issues/70)) ([16fde5b](https://github.com/jr200-labs/charter/commit/16fde5bec8c03a1b05a97298cc8f0bc611cac0f6))
+
 ## [0.5.14](https://github.com/jr200-labs/charter/compare/charter-v0.5.13...charter-v0.5.14) (2026-12-24)
 
 
