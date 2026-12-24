@@ -9,19 +9,18 @@ FROM rust:1.100.1-bookworm AS rust-arm64
 # hadolint ignore=DL3006
 FROM rust-${TARGETARCH} AS builder
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends musl-tools \
-    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml .release-please-manifest.json ./
 COPY crates crates
+RUN cargo build --release --locked -p charter
 RUN set -eu; \
-    target="$(rustc -vV | sed -n 's/^host: \(.*\)-gnu$/\1-musl/p')"; \
-    test -n "$target"; \
-    rustup target add "$target"; \
-    CC=musl-gcc cargo build --release --locked --target "$target" -p charter; \
-    install -D "target/$target/release/charter" /rootfs/usr/local/bin/charter; \
-    install -d -m 1777 /rootfs/tmp
+    install -D target/release/charter /rootfs/usr/local/bin/charter; \
+    install -d -m 1777 /rootfs/tmp; \
+    ldd /rootfs/usr/local/bin/charter > /tmp/charter.libs; \
+    if grep -q 'not found' /tmp/charter.libs; then cat /tmp/charter.libs >&2; exit 1; fi; \
+    awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' /tmp/charter.libs \
+        | sort -u | xargs -r cp -L --parents -t /rootfs; \
+    cp --parents /etc/nsswitch.conf /rootfs
 FROM scratch
 COPY --from=builder /rootfs/ /
 USER 65532:65532
