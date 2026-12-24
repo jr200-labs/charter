@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.14](https://github.com/jr200-labs/charter/compare/charter-v0.5.13...charter-v0.5.14) (2026-12-24)
+
+
+### Bug Fixes
+
+* **runtime:** ignore inactive review settings in ruleset comparisons ([#62](https://github.com/jr200-labs/charter/issues/62)) ([ef80652](https://github.com/jr200-labs/charter/commit/ef8065290798ade842afd2d282ab786d9dc0c1d8))
+
+
+### Build System
+
+* package the runtime in a scratch image ([#64](https://github.com/jr200-labs/charter/issues/64)) ([067e6ab](https://github.com/jr200-labs/charter/commit/067e6ab276754da4bff89dc58438c321d4c86ef1))
+
 ## [0.5.13](https://github.com/jr200-labs/charter/compare/charter-v0.5.12...charter-v0.5.13) (2026-12-24)
 
 
