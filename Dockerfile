@@ -5,6 +5,8 @@ FROM ${GAT_RUST_BUILDER} AS rust-amd64
 # The shared image currently has no linux/arm64 manifest.
 FROM rust:1.100.1-bookworm AS rust-arm64
 
+# Select the local build stage for the target architecture.
+# hadolint ignore=DL3006
 FROM rust-${TARGETARCH} AS builder
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \
