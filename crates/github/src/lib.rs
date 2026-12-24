@@ -70,11 +70,29 @@ pub fn transport(error: reqwest::Error) -> Failure {
 fn broker_token(client: &Client, url: &str, scope: &Value) -> Result<String> {
     diagnostics::observe("keymint_token", None, || {
         let sa = fs::read_to_string(env::var("CHARTER_IDENTITY_FILE")?)?;
-        let mut request = client.post(url).bearer_auth(sa.trim()).json(scope);
-        if let Some(trace) = diagnostics::traceparent() {
-            request = request.header("traceparent", trace);
-        }
-        let response = request.send().map_err(transport)?;
+        // New pods may start before networking is ready. Only retry when
+        // no connection was established, never on timeout or denial.
+        let mut retries = [1, 2].into_iter();
+        let response = loop {
+            let mut request = client.post(url).bearer_auth(sa.trim()).json(scope);
+            if let Some(trace) = diagnostics::traceparent() {
+                request = request.header("traceparent", trace);
+            }
+            match request.send() {
+                Err(e)
+                    if e.is_connect()
+                        && !e.is_timeout()
+                        && let Some(delay) = retries.next() =>
+                {
+                    diagnostics::observe("keymint_connect_retry", None, || {
+                        Err::<(), _>(transport(e).into())
+                    })
+                    .ok();
+                    std::thread::sleep(Duration::from_secs(delay));
+                }
+                result => break result.map_err(transport)?,
+            }
+        };
         if response.status().as_u16() == 422 {
             // Only the fixed protocol code is diagnostic. The body is never recorded.
             let body =

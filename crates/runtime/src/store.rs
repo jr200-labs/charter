@@ -49,6 +49,18 @@ impl Store {
         if fields == 0 {
             c.execute("ALTER TABLE jobs ADD COLUMN traceparent TEXT", [])?;
         }
+        // A deadline makes abandoned work retryable. Only a new event should
+        // keep a successfully completed scan in the queue, however long it took.
+        if !c.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('jobs') WHERE name='claimed')",
+            [],
+            |row| row.get::<_, bool>(0),
+        )? {
+            c.execute(
+                "ALTER TABLE jobs ADD COLUMN claimed INTEGER NOT NULL DEFAULT 0",
+                [],
+            )?;
+        }
         Ok(Self(c))
     }
     pub fn enqueue(&mut self, org: &str, delivery: Option<&str>, delay: u64) -> Result<()> {
@@ -74,7 +86,7 @@ impl Store {
         }
         tx.execute(
             "INSERT INTO jobs(org,due,traceparent) VALUES(?,?,?) ON CONFLICT(org) DO UPDATE SET
-                traceparent=CASE WHEN excluded.due < due THEN excluded.traceparent
+                claimed=0, traceparent=CASE WHEN claimed=1 OR excluded.due < due THEN excluded.traceparent
                                 ELSE coalesce(traceparent,excluded.traceparent) END,
                 due=min(due,excluded.due)",
             params![org, now() + delay, diagnostics::traceparent()],
@@ -84,7 +96,7 @@ impl Store {
     }
     pub fn take(&mut self) -> Result<Option<ScanJob>> {
         Ok(self.0.query_row(
-            "UPDATE jobs SET due=? WHERE org=(SELECT org FROM jobs WHERE due<=? ORDER BY due,org LIMIT 1)
+            "UPDATE jobs SET claimed=1,due=? WHERE org=(SELECT org FROM jobs WHERE due<=? ORDER BY due,org LIMIT 1)
              RETURNING org,traceparent",
             params![now()+120,now()],
             |r| Ok(ScanJob { org: r.get(0)?, traceparent: r.get(1)? }),
@@ -105,10 +117,8 @@ impl Store {
         ))
     }
     pub fn finish(&self, org: &str) -> Result<()> {
-        self.0.execute(
-            "DELETE FROM jobs WHERE org=? AND due>?",
-            params![org, now()],
-        )?;
+        self.0
+            .execute("DELETE FROM jobs WHERE org=? AND claimed=1", [org])?;
         Ok(())
     }
     pub fn record(&self, org: &str, status: &str, data: &Value) -> Result<()> {
@@ -127,6 +137,24 @@ impl Store {
         }
         eprintln!("{event}");
         Ok(())
+    }
+    pub fn record_apply(
+        &self,
+        org: &str,
+        id: &str,
+        automatic: bool,
+        result: &Result<Value>,
+    ) -> Result<()> {
+        self.record(
+            org,
+            if result.is_ok() {
+                "applied"
+            } else {
+                "apply_failed"
+            },
+            &json!({"id":id, "automatic":automatic, "trace_id":diagnostics::trace_id(),
+                    "failure":result.as_ref().err().map(diagnostics::failure)}),
+        )
     }
     pub fn metrics(&self, org: &str) -> Result<String> {
         let last:Option<(u64,String,String)>=self.0.query_row("SELECT ts,status,data FROM runs WHERE org=? AND status IN ('scanned','failed') ORDER BY seq DESC LIMIT 1",[org],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
@@ -282,4 +310,49 @@ fn registration_claims_expire_and_cannot_be_replayed() {
     assert_eq!(s.bundle("example").unwrap(), b"encrypted");
     s.delivered("example").unwrap();
     assert!(s.bundle("example").is_err());
+}
+
+#[test]
+fn long_scan_finishes_once_and_preserves_new_events() {
+    let mut s = Store::open(":memory:").unwrap();
+    for requeued in [false, true] {
+        s.enqueue("example", None, 0).unwrap();
+        s.take().unwrap().unwrap();
+        // Simulate a scan that took longer than the retry interval.
+        s.0.execute("UPDATE jobs SET due=0", []).unwrap();
+        if requeued {
+            s.enqueue("example", Some("new-event"), 0).unwrap();
+        }
+        s.finish("example").unwrap();
+        assert_eq!(s.take().unwrap().is_some(), requeued);
+    }
+}
+
+#[test]
+fn scan_success_does_not_hide_a_failed_automatic_apply() {
+    let store = Store::open(":memory:").unwrap();
+    store
+        .record_apply(
+            "example",
+            "plan",
+            true,
+            &Err(anyhow::anyhow!("writer failed")),
+        )
+        .unwrap();
+    store.record("example", "scanned", &json!({})).unwrap();
+    assert!(
+        store
+            .metrics("example")
+            .unwrap()
+            .contains(r#"charter_apply_failed{org="example"} 1"#)
+    );
+    store
+        .record_apply("example", "plan", true, &Ok(json!({})))
+        .unwrap();
+    assert!(
+        store
+            .metrics("example")
+            .unwrap()
+            .contains(r#"charter_apply_failed{org="example"} 0"#)
+    );
 }
