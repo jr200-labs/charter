@@ -35,6 +35,26 @@ fn canonical(v: &mut Value) {
         _ => (),
     }
 }
+// GitHub omits some default parameters and supplies others in its read response.
+fn canonical_ruleset(v: &mut Value) {
+    for rule in v["rules"].as_array_mut().into_iter().flatten() {
+        let (key, default) = match rule["type"].as_str() {
+            Some("commit_author_email_pattern") => ("name", json!("")),
+            Some("pull_request") => ("required_reviewers", json!([])),
+            Some("update") => {
+                if rule.get("parameters").is_none() {
+                    rule["parameters"] = json!({});
+                }
+                ("update_allows_fetch_and_merge", json!(false))
+            }
+            _ => continue,
+        };
+        if let Some(parameters) = rule["parameters"].as_object_mut() {
+            parameters.entry(key).or_insert(default);
+        }
+    }
+    canonical(v);
+}
 fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) -> Result<()> {
     let list = api.list(&format!("{base}?includes_parents=false"))?;
     let mut items = list.iter().filter(|x| x["name"] == desired["name"]);
@@ -47,7 +67,7 @@ fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) ->
         )
     );
     let mut target = desired.clone();
-    canonical(&mut target);
+    canonical_ruleset(&mut target);
     let mut before = Value::Null;
     let mut path = base.to_owned();
     if let Some(row) = first {
@@ -69,7 +89,7 @@ fn rule(api: &dyn Api, base: &str, desired: &Value, changes: &mut Vec<Value>) ->
         live.as_object_mut()
             .unwrap()
             .retain(|k, _| target.get(k).is_some());
-        canonical(&mut live);
+        canonical_ruleset(&mut live);
         if live == target {
             return Ok(());
         }
@@ -276,7 +296,7 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                     .as_array_mut()
                     .unwrap()
                     .retain(|r| r["type"] != "required_status_checks");
-                canonical(&mut baseline);
+                canonical_ruleset(&mut baseline);
                 let creation = change["method"] == "POST";
                 let activation = change["before"] == hash(&baseline);
                 if creation || activation {
@@ -518,7 +538,7 @@ fn apply_change(api: &dyn Api, c: &Value, path: &str, until: u64) -> Result<()> 
         live.as_object_mut()
             .ok_or_else(|| Failure::new("ruleset_unverified", "Cannot read the current ruleset"))?
             .retain(|k, _| c["payload"].get(k).is_some());
-        canonical(&mut live);
+        canonical_ruleset(&mut live);
         ensure!(
             hash(&live) == c["before"],
             Failure::new("ruleset_changed", "Ruleset contents changed since review")
@@ -619,4 +639,54 @@ fn scans_distinguish_unsupported_and_unverified_settings() {
         json!(["allow_merge_commit"])
     );
     assert_eq!(plan["changes"], json!([]));
+}
+
+#[test]
+fn github_ruleset_defaults_do_not_reappear_in_the_plan() {
+    struct Fixture(Value);
+    impl Api for Fixture {
+        fn request(&self, method: &str, path: &str, _: Option<&Value>) -> Result<Value> {
+            assert_eq!(method, "GET");
+            match path.split('?').next().unwrap_or(path) {
+                "/rulesets" => Ok(json!([{"name":"managed","id":1}])),
+                "/rulesets/1" => Ok(self.0.clone()),
+                _ => anyhow::bail!("unexpected path {path}"),
+            }
+        }
+    }
+    let cases = [
+        (
+            json!({"type":"commit_author_email_pattern","parameters":{"name":"","pattern":"^owner@example.test$"}}),
+            json!({"type":"commit_author_email_pattern","parameters":{"pattern":"^owner@example.test$"}}),
+        ),
+        (
+            json!({"type":"pull_request","parameters":{"required_approving_review_count":0}}),
+            json!({"type":"pull_request","parameters":{"required_approving_review_count":0,"required_reviewers":[]}}),
+        ),
+        (
+            json!({"type":"update"}),
+            json!({"type":"update","parameters":{"update_allows_fetch_and_merge":false}}),
+        ),
+    ];
+    for (live, desired) in cases {
+        let ruleset =
+            |rule| json!({"name":"managed","target":"branch","bypass_actors":[],"rules":[rule]});
+        let mut changes = vec![];
+        let fixture = Fixture(ruleset(live));
+        let mut desired = ruleset(desired);
+        rule(&fixture, "/rulesets", &desired, &mut changes).unwrap();
+        assert!(
+            changes.is_empty(),
+            "GitHub defaults generated drift: {changes:?}"
+        );
+
+        desired["bypass_actors"] =
+            json!([{"actor_type":"Integration","actor_id":1,"bypass_mode":"always"}]);
+        rule(&fixture, "/rulesets", &desired, &mut changes).unwrap();
+        assert_eq!(
+            changes.len(),
+            1,
+            "a real change in bypass permissions must remain visible"
+        );
+    }
 }

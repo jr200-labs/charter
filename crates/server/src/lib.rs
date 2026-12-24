@@ -359,9 +359,12 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
             }
         }
     });
+    // An apply does GitHub I/O and verification. Keep the HTTP loop available
+    // while one apply runs under the same lock as background reconciliation.
+    let mut applying: Option<std::thread::JoinHandle<()>> = None;
     loop {
         ensure!(!thread.is_finished(), "worker stopped");
-        if let Some(mut r) = server.recv_timeout(Duration::from_secs(2))? {
+        if let Some(r) = server.recv_timeout(Duration::from_secs(2))? {
             if r.url() == "/metrics" && r.method().as_str() == "GET" {
                 let mut text = format!(
                     "charter_policy_info{{revision=\"{}\",mode=\"{}\"}} 1\n",
@@ -386,51 +389,61 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
                 );
                 continue;
             }
-            let _guard = if r.url().ends_with("/apply") {
-                lock.try_lock().ok()
-            } else {
-                None
-            };
-            let operation = route(&r);
-            let incoming = header(&r, "traceparent");
-            let mut trace = String::new();
-            let result = diagnostics::with_traceparent(Some(&incoming), || {
-                diagnostics::observe(operation, None, || {
-                    trace = diagnostics::trace_id().unwrap_or_default();
-                    if r.url().ends_with("/apply") && _guard.is_none() {
-                        Err(
-                            diagnostics::Failure::new("busy", "another scan or apply is running")
-                                .into(),
-                        )
-                    } else {
-                        handle(&mut r, &p, &mut s)
-                    }
-                })
-            });
-            let (code, v) = match result {
-                Ok(v) => (200, v),
-                Err(_) => (403, json!({"error":"request_denied_or_unavailable"})),
-            };
-            if r.respond(
-                Response::from_string(v.to_string())
-                    .with_status_code(code)
-                    .with_header(Header::from_bytes("X-Charter-Trace-Id", trace).unwrap())
-                    .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
-                    .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap())
-                    .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
-            )
-            .is_err()
-            {
-                let _: Result<()> = diagnostics::observe("http_response", None, || {
-                    Err(
-                        diagnostics::Failure::new("response_failed", "could not send response")
-                            .into(),
-                    )
-                });
+            if r.method().as_str() == "POST" && r.url().ends_with("/apply") {
+                if applying.as_ref().is_some_and(|task| !task.is_finished()) {
+                    respond(r, |_| Err(apply_busy()));
+                    continue;
+                }
+                if let Some(task) = applying.take() {
+                    ensure!(task.join().is_ok(), "apply worker stopped");
+                }
+                let (policy, db, lock) = (p.clone(), db.clone(), lock.clone());
+                applying = Some(std::thread::spawn(move || {
+                    respond(r, |r| {
+                        let _guard = lock.try_lock().map_err(|_| apply_busy())?;
+                        handle(r, &policy, &mut Store::open(&db)?)
+                    });
+                }));
+                continue;
             }
+            respond(r, |r| handle(r, &p, &mut s));
         }
     }
 }
+fn apply_busy() -> anyhow::Error {
+    diagnostics::Failure::new("busy", "another scan or apply is running").into()
+}
+
+fn respond(mut r: Request, handle: impl FnOnce(&mut Request) -> Result<Value>) {
+    let operation = route(&r);
+    let incoming = header(&r, "traceparent");
+    let mut trace = String::new();
+    let result = diagnostics::with_traceparent(Some(&incoming), || {
+        diagnostics::observe(operation, None, || {
+            trace = diagnostics::trace_id().unwrap_or_default();
+            handle(&mut r)
+        })
+    });
+    let (code, v) = match result {
+        Ok(v) => (200, v),
+        Err(_) => (403, json!({"error":"request_denied_or_unavailable"})),
+    };
+    if r.respond(
+        Response::from_string(v.to_string())
+            .with_status_code(code)
+            .with_header(Header::from_bytes("X-Charter-Trace-Id", trace).unwrap())
+            .with_header(Header::from_bytes("Cache-Control", "no-store").unwrap())
+            .with_header(Header::from_bytes("Referrer-Policy", "no-referrer").unwrap())
+            .with_header(Header::from_bytes("Content-Type", "application/json").unwrap()),
+    )
+    .is_err()
+    {
+        let _: Result<()> = diagnostics::observe("http_response", None, || {
+            Err(diagnostics::Failure::new("response_failed", "could not send response").into())
+        });
+    }
+}
+
 #[test]
 fn signatures() {
     let sig = "sha256=f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8";
