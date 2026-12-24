@@ -40,7 +40,24 @@ fn canonical_ruleset(v: &mut Value) {
     for rule in v["rules"].as_array_mut().into_iter().flatten() {
         let (key, default) = match rule["type"].as_str() {
             Some("commit_author_email_pattern") => ("name", json!("")),
-            Some("pull_request") => ("required_reviewers", json!([])),
+            Some("pull_request") => {
+                if let Some(params) = rule["parameters"].as_object_mut() {
+                    // GitHub returns this flag even when it cannot require an
+                    // additional approval. Keep explicit false and nonzero counts distinct.
+                    if params.get("required_approving_review_count") == Some(&json!(0))
+                        && params.get("require_extra_approval_for_unattributed_changes")
+                            == Some(&Value::Bool(true))
+                    {
+                        params.remove("require_extra_approval_for_unattributed_changes");
+                    }
+                    if params.get("dismissal_restriction")
+                        == Some(&json!({"enabled":false,"allowed_actors":[]}))
+                    {
+                        params.remove("dismissal_restriction");
+                    }
+                }
+                ("required_reviewers", json!([]))
+            }
             Some("update") => {
                 if rule.get("parameters").is_none() {
                     rule["parameters"] = json!({});
@@ -402,9 +419,10 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                     .as_array_mut()
                     .unwrap()
                     .retain(|r| r["type"] != "required_status_checks");
-                canonical_ruleset(&mut baseline);
+                let mut comparable = baseline.clone();
+                canonical_ruleset(&mut comparable);
                 let creation = change["method"] == "POST";
-                let activation = change["before"] == hash(&baseline);
+                let activation = change["before"] == hash(&comparable);
                 if creation || activation {
                     let pending_start = pending.len();
                     let checks: Vec<_> = desired["rules"]
@@ -444,7 +462,7 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                                 continue;
                             }
                             change["payload"] = baseline;
-                            change["after"] = json!(hash(&change["payload"]));
+                            change["after"] = json!(hash(&comparable));
                             change["changed_fields"] =
                                 json!(changed_fields(&Value::Null, &change["payload"]));
                         }
@@ -870,4 +888,49 @@ fn github_ruleset_defaults_do_not_reappear_in_the_plan() {
                 .is_none()
         );
     }
+}
+
+#[test]
+fn review_readbacks_do_not_trigger_updates_or_hide_protections() {
+    struct Live(Value);
+    impl Api for Live {
+        fn request(&self, method: &str, path: &str, _: Option<&Value>) -> Result<Value> {
+            assert_eq!(method, "GET");
+            match path.split('?').next().unwrap() {
+                "/rulesets" => Ok(json!([{"name":"trunk","id":7}])),
+                "/rulesets/7" => Ok(self.0.clone()),
+                _ => anyhow::bail!("unexpected {path}"),
+            }
+        }
+    }
+    let compare = |count: u64, extra: bool, restriction: Value, explicit: Option<bool>| {
+        let mut desired = json!({"name":"trunk","target":"branch","bypass_actors":[],"rules":[{"type":"pull_request","parameters":{"required_approving_review_count":count}}]});
+        if let Some(value) = explicit {
+            desired["rules"][0]["parameters"]["require_extra_approval_for_unattributed_changes"] =
+                json!(value);
+        }
+        let mut live = desired.clone();
+        let params = &mut live["rules"][0]["parameters"];
+        params["require_extra_approval_for_unattributed_changes"] = json!(extra);
+        if !restriction.is_null() {
+            params["dismissal_restriction"] = restriction;
+        }
+        let mut changes = vec![];
+        rule(&Live(live), "/rulesets", &desired, &mut changes).unwrap();
+        changes
+    };
+    assert!(compare(0, true, Value::Null, None).is_empty());
+    assert!(compare(0, true, json!({"enabled":false,"allowed_actors":[]}), None).is_empty());
+    for restriction in [
+        json!({"enabled":true,"allowed_actors":[]}),
+        json!({"enabled":false,"allowed_actors":[{"id":1,"type":"Team"}]}),
+    ] {
+        assert_eq!(
+            compare(0, true, restriction, None)[0]["changed_fields"],
+            json!(["rules.pull_request.parameters.dismissal_restriction"])
+        );
+    }
+    assert_eq!(compare(1, true, Value::Null, None).len(), 1);
+    assert_eq!(compare(0, true, Value::Null, Some(false)).len(), 1);
+    assert_eq!(compare(1, false, Value::Null, Some(true)).len(), 1);
 }
