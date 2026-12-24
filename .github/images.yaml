@@ -1,3 +1,5 @@
+# Only the release bot may supply a Docker image for an identical merged tree.
+release-pr-bot-id: 273732104
 ci-cache: false
 ci-managed-buildkit: false
 images:
