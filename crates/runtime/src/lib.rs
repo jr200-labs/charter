@@ -378,18 +378,26 @@ pub fn public(plan: &Value) -> Value {
     }
     v
 }
+/// The plan and its revalidation must use the same GitHub permission view.
+/// The writer can see additional settings, but only executes reviewed changes.
+#[derive(Clone, Copy)]
+pub struct ApplyClients<'a> {
+    pub audit: &'a dyn Api,
+    pub writer: &'a dyn Api,
+}
+
 pub fn apply(
-    api: &dyn Api,
+    clients: ApplyClients<'_>,
     p: &Policy,
     org: &str,
     filter: Option<&str>,
     id: &str,
     automatic: bool,
 ) -> Result<Value> {
-    apply_until(api, p, org, filter, id, automatic, u64::MAX)
+    apply_until(clients, p, org, filter, id, automatic, u64::MAX)
 }
 pub fn apply_until(
-    api: &dyn Api,
+    clients: ApplyClients<'_>,
     p: &Policy,
     org: &str,
     filter: Option<&str>,
@@ -398,7 +406,7 @@ pub fn apply_until(
     until: u64,
 ) -> Result<Value> {
     let plan = diagnostics::observe("apply_preflight", Some(org), || {
-        let plan = scan(api, p, org, filter)?;
+        let plan = scan(clients.audit, p, org, filter)?;
         ensure!(
             plan["id"] == id,
             Failure::new(
@@ -435,11 +443,11 @@ pub fn apply_until(
         }
         let path = c["path"].as_str().unwrap();
         diagnostics::observe("apply_change", Some(path), || {
-            apply_change(api, c, path, until)
+            apply_change(clients.writer, c, path, until)
         })?;
     }
     diagnostics::observe("apply_verify", Some(org), || {
-        let after = scan(api, p, org, filter)?;
+        let after = scan(clients.audit, p, org, filter)?;
         ensure!(
             !after["changes"]
                 .as_array()
