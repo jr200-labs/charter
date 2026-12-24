@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.10](https://github.com/jr200-labs/charter/compare/charter-v0.5.9...charter-v0.5.10) (2026-12-24)
+
+
+### Bug Fixes
+
+* revalidate charter plans with the audit client ([e44fc70](https://github.com/jr200-labs/charter/commit/e44fc70d3c2fbbf05153125dce267a5877ab147a))
+* revalidate charter plans with the audit client ([27076a9](https://github.com/jr200-labs/charter/commit/27076a9b5844e595df6d2c9d673cbadacdbb84cc))
+
 ## [0.5.9](https://github.com/jr200-labs/charter/compare/charter-v0.5.8...charter-v0.5.9) (2026-12-23)
 
 
