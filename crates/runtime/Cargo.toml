@@ -15,3 +15,4 @@ base64 = "0.22"
 ring = "0.17"
 reqwest.workspace = true
 url = "2"
+glob = "0.3.3"

@@ -225,7 +225,17 @@ pub fn audit(api: &dyn Api, p: &Policy, org: &str) -> Result<Vec<Value>> {
                 errors
             }
         };
-        rows.push(json!({"name":name,"issues":errors,"installation_id":found.map(|v|&v["id"]),"install_url":a.install_url(name),"permissions":a.permissions,"consumers":i.consumers,"owner":a.owner,"external":a.external,"app_id":app_id}));
+        let mut row = json!({
+            "name": name, "issues": errors, "installation_id": found.map(|v| &v["id"]),
+            "install_url": a.install_url(name), "permissions": a.permissions,
+            "consumers": i.consumers, "owner": a.owner, "external": a.external, "app_id": app_id
+        });
+        if errors.contains(&"permissions") {
+            row["observed_permissions"] = found
+                .and_then(|v| policy_permissions(&v["permissions"]).ok())
+                .unwrap_or(Value::Null);
+        }
+        rows.push(row);
     }
     for v in installed {
         if !rows.iter().any(|r| r["name"] == v["app_slug"]) {

@@ -219,6 +219,30 @@ pub fn scan(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Resul
     )
 }
 
+// Attribute shared rules to inventory rows without changing the organisation plan.
+fn targets_repository(change: &Value, name: &str) -> bool {
+    let selector = &change["payload"]["conditions"]["repository_name"];
+    let matches = |list: &Value| {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|pattern| {
+                pattern == "~ALL"
+                    || glob::Pattern::new(pattern).is_ok_and(|pattern| {
+                        pattern.matches_with(
+                            name,
+                            glob::MatchOptions {
+                                case_sensitive: false,
+                                ..glob::MatchOptions::new()
+                            },
+                        )
+                    })
+            })
+    };
+    matches(&selector["include"]) && !matches(&selector["exclude"])
+}
+
 fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>) -> Result<Value> {
     let o = p.organisations.get(org).context(Failure::new(
         "unknown_organisation",
@@ -479,7 +503,11 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
             "expired"
         } else if !pending.is_empty() {
             "pending"
-        } else if changes.len() > start || shared_changes > 0 {
+        } else if changes.len() > start
+            || changes[..shared_changes]
+                .iter()
+                .any(|change| targets_repository(change, name))
+        {
             "drift"
         } else {
             "compliant"

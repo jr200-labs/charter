@@ -249,3 +249,79 @@ fn settings_missing_from_rest_must_be_verified_after_write() {
         }
     }
 }
+
+#[test]
+fn shared_rule_only_marks_matching_repositories_and_reports_app_grants() {
+    struct Inventory;
+    impl Api for Inventory {
+        fn request(&self, method: &str, path: &str, _: Option<&Value>) -> Result<Value> {
+            assert_eq!(method, "GET");
+            let repos: Vec<_> = ["tools", "tools-test", "tools-old", "other"].iter().enumerate()
+                .map(|(i, name)| {
+                    json!({"name": name, "id": i+1, "archived": false, "owner": {"login": "demo"}})
+                }).collect();
+            match path.split('?').next().unwrap() {
+                "/orgs/demo" => Ok(json!({"id":7})),
+                "/orgs/demo/repos" => Ok(json!(repos)),
+                "/orgs/demo/rulesets" => Ok(json!([])),
+                "/orgs/demo/installations" => Ok(json!([{
+                    "id": 42, "app_id": 1, "app_slug": "bot", "repository_selection": "all",
+                    "permissions": {"metadata": "read", "contents": "write"}, "events": []
+                }])),
+                _ => repos
+                    .into_iter()
+                    .find(|r| path == format!("/repos/demo/{}", r["name"].as_str().unwrap()))
+                    .ok_or_else(|| anyhow::anyhow!("unexpected {path}")),
+            }
+        }
+    }
+    let mut policy = Policy::parse(
+        br#"
+apiVersion: charter/v1
+defaults: {rulesets: [checks]}
+organisations: {demo: {scope: organisation}}
+applications:
+  bot:
+    owner: demo
+    app_id: 1
+    url: https://example.org
+    permissions: {contents: read}
+    installations: {demo: {installation_id: 42}}
+rulesets:
+  checks:
+    name: checks
+    target: branch
+    enforcement: active
+    conditions:
+      ref_name: {include: ["~DEFAULT_BRANCH"], exclude: []}
+      repository_name: {include: [tools, "tools-*"], exclude: [tools-old]}
+    bypass_actors: []
+    rules: [{type: deletion}]
+"#,
+    )
+    .unwrap();
+    let plan = scan(&Inventory, &policy, "demo", None).unwrap();
+    assert_eq!(plan["changes"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["changes"][0]["path"], "/orgs/demo/rulesets");
+    let states = |plan: &Value| {
+        plan["inventory"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["state"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(states(&plan), ["drift", "drift", "compliant", "compliant"]);
+    let app = &plan["applications"][0];
+    assert_eq!(app["issues"], json!(["permissions"]));
+    assert_eq!(app["permissions"]["contents"], "read");
+    assert_eq!(app["observed_permissions"]["contents"], "write");
+    policy.rulesets.get_mut("checks").unwrap()["conditions"]
+        .as_object_mut()
+        .unwrap()
+        .remove("repository_name");
+    assert_eq!(
+        states(&scan(&Inventory, &policy, "demo", None).unwrap()),
+        ["drift"; 4]
+    );
+}
