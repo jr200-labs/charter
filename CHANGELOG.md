@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.11](https://github.com/jr200-labs/charter/compare/charter-v0.5.10...charter-v0.5.11) (2026-12-24)
+
+
+### Bug Fixes
+
+* verify effective rules while Charter serves health checks ([#54](https://github.com/jr200-labs/charter/issues/54)) ([95e29fb](https://github.com/jr200-labs/charter/commit/95e29fb49ab73d702eec697296c90d3d1a6db20b))
+
 ## [0.5.10](https://github.com/jr200-labs/charter/compare/charter-v0.5.9...charter-v0.5.10) (2026-12-24)
 
 
