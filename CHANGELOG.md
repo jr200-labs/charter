@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.5.16](https://github.com/jr200-labs/charter/compare/charter-v0.5.15...charter-v0.5.16) (2026-12-25)
+
+
+### Bug Fixes
+
+* **deps:** integrate dependency updates ([#74](https://github.com/jr200-labs/charter/issues/74)) ([ca5411d](https://github.com/jr200-labs/charter/commit/ca5411d2f1bcfe6eb4be4fb502308774b766202b))
+* **server:** let approved requests wait through slow scans and applies ([#72](https://github.com/jr200-labs/charter/issues/72)) ([f7f3030](https://github.com/jr200-labs/charter/commit/f7f303099f55138fa10fa5187bfcf3b445a8cd57))
+
 ## [0.5.15](https://github.com/jr200-labs/charter/compare/charter-v0.5.14...charter-v0.5.15) (2026-12-24)
 
 
