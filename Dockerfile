@@ -13,6 +13,7 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock rust-toolchain.toml .release-please-manifest.json ./
 COPY crates crates
 RUN cargo build --release --locked -p charter
+# Reqwest uses the platform trust store for HTTPS on Linux.
 RUN set -eu; \
     install -D target/release/charter /rootfs/usr/local/bin/charter; \
     install -d -m 1777 /rootfs/tmp; \
@@ -20,7 +21,7 @@ RUN set -eu; \
     if grep -q 'not found' /tmp/charter.libs; then cat /tmp/charter.libs >&2; exit 1; fi; \
     awk '$2 == "=>" && $3 ~ /^\// { print $3 } $1 ~ /^\// { print $1 }' /tmp/charter.libs \
         | sort -u | xargs -r cp -L --parents -t /rootfs; \
-    cp --parents /etc/nsswitch.conf /rootfs
+    cp --parents /etc/nsswitch.conf /etc/ssl/certs/ca-certificates.crt /rootfs
 FROM scratch
 COPY --from=builder /rootfs/ /
 USER 65532:65532

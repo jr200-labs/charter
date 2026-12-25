@@ -294,6 +294,26 @@ pub fn patch(actual: &Value, e: &Effective) -> Result<Value> {
     }
     Ok(delta)
 }
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publisher {
+    pub repository_id: u64,
+    pub app_id: u64,
+    pub prefix: String,
+    pub tag: String,
+    pub variable: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub promotion: Option<Promotion>,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Promotion {
+    pub ruleset: String,
+    pub refs: Set<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -319,23 +339,4 @@ mod tests {
         assert!(Policy::parse(b"apiVersion: charter/v1\norganisations: { demo: {} }\ndefaults: { repositories: { private: false } }").is_err());
         assert!(!valid("../admin"));
     }
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Publisher {
-    pub repository_id: u64,
-    pub app_id: u64,
-    pub prefix: String,
-    pub tag: String,
-    pub variable: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub promotion: Option<Promotion>,
-}
-
-#[derive(Debug, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct Promotion {
-    pub ruleset: String,
-    pub refs: Set<String>,
 }
