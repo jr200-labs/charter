@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.17](https://github.com/jr200-labs/charter/compare/charter-v0.5.16...charter-v0.5.17) (2026-12-25)
+
+
+### Features
+
+* **runners:** audit and reconcile repository runner profiles ([#75](https://github.com/jr200-labs/charter/issues/75)) ([2302d79](https://github.com/jr200-labs/charter/commit/2302d798bb8aa44ab06b6770ab81da9eddb85449))
+
 ## [0.5.16](https://github.com/jr200-labs/charter/compare/charter-v0.5.15...charter-v0.5.16) (2026-12-25)
 
 
