@@ -48,9 +48,41 @@ pub enum Scope {
     #[default]
     Auto,
 }
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Runners {
+    pub active: String,
+    pub profiles: Map<String, Map<String, String>>,
+}
+
+impl Runners {
+    fn validate(&self) -> Result<()> {
+        let label = |s: &str| valid(s) && s.len() <= 100 && !s.starts_with('.');
+        ensure!(
+            self.profiles.contains_key(&self.active) && self.profiles.len() <= 32,
+            "invalid active runner profile"
+        );
+        for (name, roles) in &self.profiles {
+            ensure!(
+                label(name)
+                    && ["default", "heavy", "macos"]
+                        .iter()
+                        .all(|k| roles.contains_key(*k))
+                    && roles.iter().all(|(k, v)| matches!(
+                        k.as_str(),
+                        "default" | "heavy" | "macos" | "publish"
+                    ) && label(v)),
+                "invalid runner profile or role"
+            );
+        }
+        Ok(())
+    }
+}
 #[derive(Debug, Deserialize, Serialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct Org {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub runners: Option<Runners>,
     pub scope: Scope,
     pub settings: Layer,
     pub profiles: Map<String, String>,
@@ -119,6 +151,25 @@ impl Policy {
         p.validate_apps()?;
 
         for (n, o) in &mut p.organisations {
+            if let Some(runners) = &o.runners {
+                runners.validate()?;
+                ensure!(
+                    !o.publishers.values().any(|v| matches!(
+                        v.variable.to_ascii_uppercase().as_str(),
+                        "RUNNER_PROFILE" | "RUNNER_PROFILES"
+                    )),
+                    "publisher conflicts with runner variables"
+                );
+                if let Some(app) = &p.controller_app {
+                    ensure!(
+                        p.applications[app]
+                            .permissions
+                            .get("variables")
+                            .is_some_and(|v| v == "write"),
+                        "runner policy requires Variables write permission"
+                    );
+                }
+            }
             if !o.allowed_author_emails.is_empty() {
                 let key = format!("{n}-author-allowlist");
                 let mut unique = Set::new();

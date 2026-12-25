@@ -11,6 +11,32 @@ Set `GH_TOKEN` through your secret manager. Run `charter audit example` to see t
 
 Run `charter plan example` to save a request on this computer. Check each change and its policy source. Ruleset changes list the changed fields and rule parameters alongside before and after hashes. Private addresses and bypass identities stay out of the plan output. To apply the reviewed request within 15 minutes, run `CHARTER_MODE=enforce charter apply example ID TICKET` with the returned values in the same directory. If the settings have changed, make a fresh plan. Run another audit afterwards.
 
+## Manage Actions runners
+
+Add a `runners` section under each participating organisation. For example,
+
+```yaml
+organisations:
+  example:
+    runners:
+      active: hosted
+      profiles:
+        hosted: {default: ubuntu-latest, heavy: ubuntu-latest, macos: xcode-27}
+```
+
+Charter maintains two repository Actions variables on every included repository.
+`RUNNER_PROFILES` contains the profile map and `RUNNER_PROFILE` selects an entry.
+This also covers private repositories without access to organisation variables.
+Each profile requires default, heavy and macos labels and may include publish.
+The controller needs repository Variables read access for audit and write access
+for approved changes. Runner selection changes where code executes, so each
+change requires a reviewed plan even when automation is enabled.
+
+The inventory reports missing, different or matched for each key and shows
+the desired profiles. A denied list request fails the audit. Charter checks
+the repository identity and previous value before writing, then reads back
+the result. Removing the section stops management and leaves values intact.
+
 ## Run regular checks
 
 Install a GitHub App for all repositories. Grant repository administration read access and checks read access. For shared rules include organisation administration read access. Grant write access only for settings managed here. A publishing policy also needs Actions variables access. Supply a rotating installation token in a file named after each organisation under `CHARTER_TOKEN_DIR`. Keep the signing key outside Charter.

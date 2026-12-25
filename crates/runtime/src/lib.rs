@@ -12,6 +12,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 mod release;
+mod runners;
 pub mod store;
 pub fn now() -> u64 {
     SystemTime::now()
@@ -381,6 +382,11 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
             ..Default::default()
         };
         let start = changes.len();
+        let runner_status = o
+            .runners
+            .as_ref()
+            .map(|config| runners::inspect(api, &base, id, config, &mut changes))
+            .transpose()?;
         if let Some(publisher) = o.publishers.get(name) {
             release::inspect(api, &base, id, publisher, &mut changes)?;
         }
@@ -519,6 +525,9 @@ fn scan_repositories(api: &dyn Api, p: &Policy, org: &str, filter: Option<&str>)
                 item["settings_read_failure"] = diagnostics::failure(&error);
             }
         }
+        if let Some(status) = runner_status {
+            item["runners"] = status;
+        }
         inventory.push(item);
     }
     if filter.is_none() {
@@ -625,6 +634,30 @@ pub fn apply_until(
     }
     diagnostics::observe("apply_verify", Some(org), || {
         let after = scan(clients.audit, p, org, filter)?;
+        if !automatic {
+            for change in plan["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|c| c["runner_variable"] == true)
+            {
+                let name = change["payload"]["name"]
+                    .as_str()
+                    .context("missing variable name")?;
+                ensure!(
+                    after["inventory"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|repo| repo["id"] == change["id"]
+                            && repo["runners"]["status"][name] == "matched"),
+                    Failure::new(
+                        "runner_verification_failed",
+                        format!("Could not verify {name} for {}", change["repo"])
+                    )
+                );
+            }
+        }
         for change in plan["changes"].as_array().unwrap().iter().filter(|c| {
             c["method"] == "PATCH" && c["special"] != true && (!automatic || c["automatic"] == true)
         }) {
@@ -690,13 +723,17 @@ fn apply_change(api: &dyn Api, c: &Value, path: &str, until: u64) -> Result<()> 
             )
         );
         if c["special"] == true {
-            ensure!(
-                api.get(c["read"].as_str().unwrap_or(path))? == c["before"],
-                Failure::new(
-                    "release_state_changed",
-                    "Release settings changed since review"
-                )
-            );
+            if c["runner_variable"] == true {
+                runners::verify_before(api, c)?;
+            } else {
+                ensure!(
+                    api.get(c["read"].as_str().unwrap_or(path))? == c["before"],
+                    Failure::new(
+                        "release_state_changed",
+                        "Release settings changed since review"
+                    )
+                );
+            }
             check_expiry()?;
             api.request(
                 c["method"].as_str().unwrap(),
