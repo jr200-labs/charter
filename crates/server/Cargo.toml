@@ -15,4 +15,4 @@ tiny_http.workspace = true
 charter-core = { path = "../core" }
 charter-runtime = { path = "../runtime" }
 charter-github = { path = "../github" }
-url = "2"
+url = "2.5.9"
