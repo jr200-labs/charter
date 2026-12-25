@@ -14,6 +14,13 @@
     "text": "Copy the example file to charter.yaml and replace the organisation name. Choose organisation for rules shared across the organisation or repository for individual rules. With auto, Charter stops if GitHub does not report the plan. Existing branch names stay the same.\nSet GH_TOKEN through your secret manager. Run charter audit example to see the current and expected settings. Use charter explain example api to see where one repository’s settings came from. A single repository check omits shared rule changes. Pending checks need a matching build on the default branch. Unsupported and failed checks need attention.\nRun charter plan example to save a request on this computer. Check each change and its policy source. Ruleset changes list the changed fields and rule parameters alongside before and after hashes. Private addresses and bypass identities stay out of the plan output. To apply the reviewed request within 15 minutes, run CHARTER_MODE=enforce charter apply example ID TICKET with the returned values in the same directory. If the settings have changed, make a fresh plan. Run another audit afterwards."
   },
   {
+    "objectID": "index.html#manage-actions-runners",
+    "href": "index.html#manage-actions-runners",
+    "title": "Keep repositories consistent",
+    "section": "Manage Actions runners",
+    "text": "Manage Actions runners\nAdd a runners section under each participating organisation. For example,\norganisations:\n  example:\n    runners:\n      active: hosted\n      profiles:\n        hosted: {default: ubuntu-latest, heavy: ubuntu-latest, macos: xcode-27}\nCharter maintains two repository Actions variables on every included repository. RUNNER_PROFILES contains the profile map and RUNNER_PROFILE selects an entry. This also covers private repositories without access to organisation variables. Each profile requires default, heavy and macos labels and may include publish. The controller needs repository Variables read access for audit and write access for approved changes. Runner selection changes where code executes, so each change requires a reviewed plan even when automation is enabled.\nThe inventory reports missing, different or matched for each key and shows the desired profiles. A denied list request fails the audit. Charter checks the repository identity and previous value before writing, then reads back the result. Removing the section stops management and leaves values intact."
+  },
+  {
     "objectID": "index.html#run-regular-checks",
     "href": "index.html#run-regular-checks",
     "title": "Keep repositories consistent",
