@@ -260,6 +260,10 @@ pre > code.sourceCode > span > a:first-child::before { text-decoration: underlin
 <p>For a running Charter service, container logs contain JSON events for HTTP handlers, scans and upstream calls. The authenticated organization run history includes the scan trace ID and a classified failure when available. Use that ID to find the associated operations in the logs. The <code>/metrics</code> endpoint reports operation counts and cumulative duration by operation and outcome. Trace IDs, repository names and error details are excluded from metric labels.</p>
 <p>For example, a repository settings failure records the repository and missing field. An upstream failure records its HTTP status when available. Diagnostics omit authorization headers, request bodies, callback query strings and raw upstream error bodies. These JSON spans can be collected from service logs.</p>
 <p>If GitHub omits a managed repository setting, Charter lists it under <code>unverified_settings</code> and continues checking the repository. The report keeps the desired value from policy, excludes the missing field from proposed changes and disables automatic changes for that repository. For private repositories on GitHub Free, an omitted auto-merge setting is reported as <code>unsupported_settings</code> because the feature is unavailable.</p>
+</section>
+<section id="waiting-for-an-approved-change" class="level2">
+<h2 class="anchored" data-anchor-id="waiting-for-an-approved-change">Waiting for an approved change</h2>
+<p>Charter processes up to eight waiting requests in order between scans. When the worker takes a request, it rejects waits of four minutes or more before consuming a ticket. Ticket and approval deadlines still apply. Allow additional time for the initial scan, write and verification. Check <code>charter_pending_applies</code> and <code>charter_oldest_pending_apply_seconds</code> for a backlog. The failure counters distinguish <code>apply_queue_full</code> from <code>apply_queue_timeout</code>. After a client timeout, check run history before requesting another approval.</p>
 
 
 </section>
