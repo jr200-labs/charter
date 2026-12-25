@@ -42,6 +42,56 @@
             },
             "uniqueItems": true
           },
+          "runners": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "active",
+              "profiles"
+            ],
+            "properties": {
+              "active": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+              },
+              "profiles": {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 32,
+                "propertyNames": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                },
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "default",
+                    "heavy",
+                    "macos"
+                  ],
+                  "properties": {
+                    "default": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                    },
+                    "heavy": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                    },
+                    "macos": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                    },
+                    "publish": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$"
+                    }
+                  }
+                }
+              }
+            }
+          },
           "publishers": {
             "type": "object",
             "additionalProperties": {

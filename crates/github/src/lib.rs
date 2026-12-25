@@ -28,6 +28,7 @@ pub trait Api {
                 .as_array()
                 .or_else(|| v["repositories"].as_array())
                 .or_else(|| v["installations"].as_array())
+                .or_else(|| v["variables"].as_array())
                 .context("invalid list")?;
             all.extend(rows.iter().cloned());
             if rows.len() < 100 {
@@ -172,7 +173,7 @@ impl Github {
                     *level = "read".into();
                 }
             }
-            if config.publishers.is_empty() {
+            if config.publishers.is_empty() && config.runners.is_none() {
                 permissions.remove("variables");
             }
             scope = json!({"permissions":permissions});
