@@ -16,6 +16,6 @@ charter-core = { path = "../core" }
 charter-runtime = { path = "../runtime" }
 charter-server = { path = "../server" }
 age = { version = "0.13.0", default-features = false }
-base64 = "0.22"
-url = "2"
-tempfile = "3"
+base64 = "0.23.1"
+url = "2.5.9"
+tempfile = "3.27.0"
