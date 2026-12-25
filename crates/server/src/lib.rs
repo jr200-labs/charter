@@ -419,8 +419,9 @@ pub fn serve(p: Policy, db: String, addr: String) -> Result<()> {
     }
 }
 const MAX_PENDING: usize = 8;
-// Leave time for the response within the broker's two-minute request timeout.
-const MAX_WAIT: Duration = Duration::from_secs(90);
+// A scan followed by two serial applies can keep the third request waiting.
+// Padd reserves another three minutes for execution. Tickets still expire independently.
+const MAX_WAIT: Duration = Duration::from_secs(240);
 
 #[derive(Default)]
 struct ApplyQueue(Mutex<VecDeque<(Instant, Request)>>);
@@ -491,12 +492,19 @@ fn overlapping_applies_run_in_order_without_blocking_admission() {
 }
 
 #[test]
-fn stale_request_does_not_consume_ticket_or_block_next_apply() {
+fn queued_apply_survives_a_slow_predecessor_but_skips_expired_requests() {
     let queue = ApplyQueue::default();
     queue.0.lock().unwrap().push_back((
         Instant::now() - MAX_WAIT,
         tiny_http::TestRequest::new()
             .with_path("/v1/stale/apply")
+            .into(),
+    ));
+    // A 46-second scan and a 92-second apply ahead of this request.
+    queue.0.lock().unwrap().push_back((
+        Instant::now() - Duration::from_secs(138),
+        tiny_http::TestRequest::new()
+            .with_path("/v1/waiting/apply")
             .into(),
     ));
     queue.enqueue(
@@ -509,7 +517,7 @@ fn stale_request_does_not_consume_ticket_or_block_next_apply() {
         seen.push(r.url().to_owned());
         Ok(json!({}))
     });
-    assert_eq!(seen, ["/v1/fresh/apply"]);
+    assert_eq!(seen, ["/v1/waiting/apply", "/v1/fresh/apply"]);
 }
 
 fn respond(mut r: Request, handle: impl FnOnce(&mut Request) -> Result<Value>) {
