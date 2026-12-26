@@ -37,6 +37,26 @@ the desired profiles. A denied list request fails the audit. Charter checks
 the repository identity and previous value before writing, then reads back
 the result. Removing the section stops management and leaves values intact.
 
+## Configure release PR announcements
+
+Set one default for all organisations in the policy.
+
+```yaml
+defaults:
+  release_pr_comments: false
+```
+
+Use `release_pr_comments: true` in an organisation's `settings`, a repository
+profile or a temporary exception to allow announcements. Charter audits the
+repository Actions variable `CHARTER_RELEASE_PR_COMMENTS` and changes it through a
+reviewed plan. The controller needs repository Variables write permission.
+Omitting the setting from all applicable layers leaves the variable unmanaged.
+
+The shared Release Please workflow reads this variable and suppresses its
+release PR comments by default. Repositories need a workflow version that
+supports the variable. GitHub publishes the releases and tags as usual.
+Each GitHub account controls email delivery for its other notifications.
+
 ## Run regular checks
 
 Install a GitHub App for all repositories. Grant repository administration read access and checks read access. For shared rules include organisation administration read access. Grant write access only for settings managed here. A publishing policy also needs Actions variables access. Supply a rotating installation token in a file named after each organisation under `CHARTER_TOKEN_DIR`. Keep the signing key outside Charter.

@@ -1,5 +1,6 @@
 apiVersion: charter/v1
 defaults:
+  release_pr_comments: false
   repositories:
     allow_squash_merge: true
     allow_merge_commit: false

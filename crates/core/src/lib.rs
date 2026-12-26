@@ -25,10 +25,13 @@ pub fn version() -> &'static str {
 }
 
 pub type Fields = Map<String, bool>;
+pub const RELEASE_PR_COMMENTS_VARIABLE: &str = "CHARTER_RELEASE_PR_COMMENTS";
 #[derive(Default, Debug, Deserialize, Serialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Layer {
     pub repositories: Fields,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_pr_comments: Option<bool>,
     pub rulesets: Vec<String>,
 }
 #[derive(Debug, Deserialize, Serialize)]
@@ -137,6 +140,8 @@ pub fn field(k: &str) -> bool {
 #[derive(Default, Serialize, Debug)]
 pub struct Effective {
     pub settings: Fields,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release_pr_comments: Option<bool>,
     pub sources: Map<String, String>,
     pub rules: Set<String>,
     pub exception_expired: bool,
@@ -206,6 +211,9 @@ impl Policy {
                     valid(name)
                         && valid(&v.prefix)
                         && valid(&v.variable)
+                        && !v
+                            .variable
+                            .eq_ignore_ascii_case(RELEASE_PR_COMMENTS_VARIABLE)
                         && v.repository_id > 0
                         && v.app_id > 0
                         && v.tag.starts_with("refs/tags/"),
@@ -271,6 +279,17 @@ impl Policy {
             .chain(p.organisations.values().map(|o| &o.settings))
             .chain(p.exceptions.values().map(|e| &e.settings))
         {
+            if layer.release_pr_comments.is_some()
+                && let Some(app) = &p.controller_app
+            {
+                ensure!(
+                    p.applications[app]
+                        .permissions
+                        .get("variables")
+                        .is_some_and(|v| v == "write"),
+                    "release PR comments policy requires Variables write permission"
+                );
+            }
             ensure!(
                 layer.repositories.keys().all(|s| field(s)),
                 "unsupported setting"
@@ -310,6 +329,10 @@ impl Policy {
             for (k, v) in &l.repositories {
                 out.settings.insert(k.clone(), *v);
                 out.sources.insert(k.clone(), source.clone());
+            }
+            if let Some(enabled) = l.release_pr_comments {
+                out.release_pr_comments = Some(enabled);
+                out.sources.insert("release_pr_comments".into(), source);
             }
             for r in &l.rulesets {
                 if out.rules.insert(r.clone()) {

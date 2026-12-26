@@ -274,6 +274,9 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "release_pr_comments": {
+          "type": "boolean"
+        },
         "repositories": {
           "type": "object",
           "additionalProperties": false,

@@ -37,7 +37,12 @@ impl Api for Repo {
             ("POST" | "PATCH", _) => {
                 let body = body.unwrap();
                 let name = body["name"].as_str().unwrap();
-                assert!(matches!(name, "RUNNER_PROFILE" | "RUNNER_PROFILES"));
+                assert!(matches!(
+                    name,
+                    "RUNNER_PROFILE"
+                        | "RUNNER_PROFILES"
+                        | charter_core::RELEASE_PR_COMMENTS_VARIABLE
+                ));
                 let mut data = self.variables.borrow_mut();
                 if data.get(name).is_some() {
                     assert_eq!(method, "PATCH");
@@ -165,4 +170,69 @@ fn missing_profile_or_unknown_role_is_invalid() {
         let p = json!({"apiVersion":"charter/v1","defaults":{},"organisations":{"demo":{"runners":runners}}});
         assert!(Policy::parse(p.to_string().as_bytes()).is_err());
     }
+}
+
+#[test]
+fn reviewed_release_comment_policy_overrides_stale_repository_value() {
+    let p = Policy::parse(
+        br#"
+apiVersion: charter/v1
+defaults:
+  release_pr_comments: false
+organisations:
+  demo:
+    automate: true
+  opt-in:
+    settings:
+      release_pr_comments: true
+"#,
+    )
+    .unwrap();
+    let name = charter_core::RELEASE_PR_COMMENTS_VARIABLE;
+    assert_eq!(
+        p.resolve("opt-in", "app", 4, 0)
+            .unwrap()
+            .release_pr_comments,
+        Some(true)
+    );
+    let api = Repo {
+        variables: RefCell::new(json!({(name): "true", "OTHER": "untouched"})),
+        ..Default::default()
+    };
+    let plan = scan(&api, &p, "demo", None).unwrap();
+    assert_eq!(
+        plan["inventory"][0]["effective"]["sources"]["release_pr_comments"],
+        "defaults"
+    );
+    assert_eq!(
+        plan["inventory"][0]["release_pr_comments_status"],
+        "different"
+    );
+    assert_eq!(plan["changes"][0]["automatic"], false);
+    assert_eq!(
+        plan["changes"][0]["payload"],
+        json!({"name":name,"value":"false"})
+    );
+
+    let result = apply(
+        ApplyClients {
+            audit: &api,
+            writer: &api,
+        },
+        &p,
+        "demo",
+        None,
+        plan["id"].as_str().unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        result["inventory"][0]["release_pr_comments_status"],
+        "matched"
+    );
+    assert_eq!(result["changes"], json!([]));
+    assert_eq!(
+        *api.variables.borrow(),
+        json!({(name): "false", "OTHER": "untouched"})
+    );
 }
