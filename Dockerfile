@@ -3,7 +3,7 @@
 ARG GAT_RUST_BUILDER=ghcr.io/jr200-labs/gat-rust-builder@sha256:6b0ef040ea774810436afc75910a50a8401d26d0b3f2cd06720b1c25362c107c
 FROM ${GAT_RUST_BUILDER} AS rust-amd64
 # The shared image currently has no linux/arm64 manifest.
-FROM rust:1.100.1-bookworm AS rust-arm64
+FROM rust:1.101.0-bookworm AS rust-arm64
 
 # Select the local build stage for the target architecture.
 # hadolint ignore=DL3006
